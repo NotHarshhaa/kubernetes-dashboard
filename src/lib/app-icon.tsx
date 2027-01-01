@@ -2,10 +2,8 @@ import { ImageResponse } from "next/og";
 
 import { AppLogo } from "@/components/app-logo";
 
-export function createAppIcon(size: number) {
-  const logoWidth = size * 0.72;
-  const logoHeight = logoWidth;
-
+/** Without a background the rounded corners of the logo stay transparent. */
+export function createAppIcon(size: number, background = "transparent") {
   return new ImageResponse(
     <div
       style={{
@@ -14,11 +12,10 @@ export function createAppIcon(size: number) {
         justifyContent: "center",
         width: "100%",
         height: "100%",
-        background: "black",
-        color: "white",
+        background,
       }}
     >
-      <AppLogo width={logoWidth} height={logoHeight} />
+      <AppLogo width={size} height={size} />
     </div>,
     { width: size, height: size },
   );

@@ -1,1 +1,1 @@
-Studio Admin open source admin dashboard with shadcn/ui
+Kubernetes Dashboard: your clusters, one command center
