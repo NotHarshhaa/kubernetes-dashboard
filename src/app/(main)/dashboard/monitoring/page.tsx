@@ -4,7 +4,7 @@ import { MonitoringView } from "./_components/monitoring-view";
 
 export const metadata: Metadata = {
   title: "Cluster Monitoring",
-  description: "Real-time cluster telemetry, node capacity, and workload resource consumption.",
+  description: "Node usage, pod capacity and workload health, sampled while the page is open.",
 };
 
 export default function Page() {

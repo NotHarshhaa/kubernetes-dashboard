@@ -1,47 +1,31 @@
 import * as k8s from "@kubernetes/client-node";
 import { type NextRequest, NextResponse } from "next/server";
 
-import { getKubeConfig } from "@/lib/k8s-client";
+import { errorResponse, getLiveConfig, RequestError } from "@/lib/k8s-client";
 import { k8sStore } from "@/lib/k8s-store";
 
-const DEMO_MODE = process.env.NEXT_PUBLIC_DEMO_MODE === "true";
+const MAX_TAIL_LINES = 5000;
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ namespace: string; name: string }> }) {
   const { namespace, name } = await params;
-  const { searchParams } = new URL(request.url);
+  const { searchParams } = request.nextUrl;
   const container = searchParams.get("container") || undefined;
-  const tailLinesParam = searchParams.get("tailLines");
-  const tailLines = tailLinesParam ? parseInt(tailLinesParam, 10) : 250;
-  const timestamps = searchParams.get("timestamps") !== "false";
-
-  const { kc, isAvailable } = getKubeConfig(request);
-
-  if (DEMO_MODE || !isAvailable) {
-    const logs = k8sStore.getPodLogs(name, namespace, container);
-    return NextResponse.json({ logs, isLive: false });
-  }
+  const previous = searchParams.get("previous") === "true";
+  const requestedLines = Number.parseInt(searchParams.get("tailLines") ?? "", 10);
+  const tailLines = Math.min(MAX_TAIL_LINES, requestedLines > 0 ? requestedLines : 250);
 
   try {
-    const coreApi = kc.makeApiClient(k8s.CoreV1Api);
-
-    const logRes = await coreApi.readNamespacedPodLog({
-      name,
-      namespace,
-      container,
-      tailLines,
-      timestamps,
-      follow: false, // Serverless request handles tailing via poll or streaming
-    });
-
-    const logs = typeof logRes === "string" ? logRes : String(logRes || "");
-    return NextResponse.json({
-      logs: logs || k8sStore.getPodLogs(name, namespace, container),
-      isLive: true,
-      timestamp: new Date().toISOString(),
-    });
+    const kc = getLiveConfig(request);
+    if (!kc) {
+      const logs = k8sStore.getPodLogs(name, namespace, container, previous);
+      if (logs === null) throw new RequestError(`Pod "${name}" not found`, 404);
+      return NextResponse.json({ logs: logs.split("\n").slice(-tailLines).join("\n") });
+    }
+    const logs = await kc
+      .makeApiClient(k8s.CoreV1Api)
+      .readNamespacedPodLog({ name, namespace, container, previous, tailLines, timestamps: true });
+    return NextResponse.json({ logs: typeof logs === "string" ? logs : "" });
   } catch (error) {
-    console.warn(`Error fetching real pod logs for ${namespace}/${name}, using fallback:`, error);
-    const logs = k8sStore.getPodLogs(name, namespace, container);
-    return NextResponse.json({ logs, isLive: false, fallback: true });
+    return errorResponse(error);
   }
 }

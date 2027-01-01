@@ -5,46 +5,46 @@
 ![Docker Pulls](https://img.shields.io/docker/pulls/harshhaareddy/kubernetes-dashboard)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
-> **An enterprise-ready, developer-first Kubernetes command center engineered for Platform Engineers, SREs, and DevOps teams.**
+> **A Kubernetes dashboard for platform engineers, SREs and DevOps teams.**
 >
-> Built on a modern Next.js 16 + shadcn/ui + Tailwind CSS v4 admin shell, this dashboard unifies multi-cluster fleet operations, **AI Error Diagnostics Copilot**, **FinOps & Cloud Cost Optimization**, **GitOps ArgoCD & Flux Hub**, real-time telemetry, AI/GPU accelerator observability, next-gen Gateway API routing, and browser-native ANSI container terminal execution.
+> Built with Next.js 16, shadcn/ui and Tailwind CSS v4. It brings workloads, **AI Diagnostics**, **FinOps**, **GitOps (Argo CD and Flux)**, monitoring, GPU workloads, the Gateway API and a web terminal into one place, for every cluster in your kubeconfig.
 
 ---
 
 ## 🌟 Key Features
 
-- **🤖 AI Error Diagnostics Copilot**: Built-in intelligent SRE incident diagnostic engine. Performs instant root cause analysis (RCA), workload impact assessments, and generates copyable `kubectl` remediation commands for crashing pods (`CrashLoopBackOff`, `OOMKilled`, `ImagePullBackOff`, `ExitCode 137/127`). Supports **OpenAI**, **Google Gemini**, **Anthropic Claude**, and **Local LLMs (Ollama / vLLM)**, with an expert zero-key heuristics fallback engine.
-- **💰 FinOps & Cost Optimizer**: Full cloud cost monitoring, namespace attribution, waste identification, and automated right-sizing. Supports **AWS (EKS)**, **Google Cloud (GKE)**, **Azure (AKS)**, and Bare-Metal pricing models with 1-click remediation actions and exportable FinOps audits.
-- **🔄 GitOps ArgoCD & Flux Hub**: Unified continuous deployment command center for **ArgoCD** (`Application`, `ApplicationSet`) and **Flux v2** (`Kustomization`, `GitRepository`, `HelmRelease`). Features real-time sync status, health checks, target Git repo/branch tracking, live cluster drift diff inspection, and one-click manual reconcile.
-- **📦 Container Registry & Docker Hub Explorer**: Connect your Docker Hub account or search the public Docker Registry directly inside the dashboard. Inspect multi-arch image tags, architectures, compressed sizes, and pull counts. One-click deploy images as Kubernetes Deployments or standalone Pods with automated `ImagePullSecrets` injection and live cluster synchronization.
-- **Modern UI Shell**: shadcn/ui design system with 60+ primitives, dark/light themes, theme presets, layout controls, and a ⌘J command palette for instant navigation.
+- **🤖 AI Diagnostics**: Finds the likely cause of a failing pod (`CrashLoopBackOff`, `OOMKilled`, `ImagePullBackOff`, exit codes 126, 127 and 137) from its status, events and logs, and gives `kubectl` commands you can copy. Works with **OpenAI**, **Google Gemini**, **Anthropic Claude** and **local LLMs (Ollama / vLLM)**. Without an API key it uses built-in rules.
+- **💰 FinOps & Cost Optimizer**: Estimates monthly cost from list prices for **AWS (EKS)**, **Google Cloud (GKE)**, **Azure (AKS)** or bare metal, splits it by namespace, and recommends smaller requests and unused volumes to remove. Exports to JSON.
+- **🔄 GitOps Hub**: Sync status, health and history for **Argo CD** (`Application`, `ApplicationSet`) and **Flux v2** (`Kustomization`, `GitRepository`, `HelmRelease`), with manual sync, suspend and resume. Shows drift from Git for Argo CD applications.
+- **📦 Container Registry & Docker Hub Explorer**: Search Docker Hub, connect an account to see your private repositories, look at tags with their sizes and architectures, and deploy an image as a Deployment or a single Pod, with an image pull secret when it needs one.
+- **Modern UI Shell**: Top navigation with pill menus, rounded cards, and lime for whatever needs attention. Light, dark and system modes, page layout controls, and a search for screens on `Ctrl J` / `⌘ J`. Works on phones and tablets.
 - **Multi-Cluster Context Switcher**: Seamlessly switch between KubeConfig contexts (minikube, EKS, GKE, AKS, Talos, local) from the header.
 - **📊 Real-Time Monitoring & Telemetry**: Dedicated live monitoring screen (`/dashboard/monitoring`) tracking cluster saturation, node resource pressure, workload distribution, and active warning alerts.
-- **AI Workloads & GPU Observability**: GPU fleet monitoring (models, VRAM, thermals, power draw) and real-time tracking of AI serving runtimes (**vLLM**, **Ollama**, **KubeRay**, **HuggingFace TGI**).
+- **AI Workloads & GPU Observability**: GPU models, memory and allocation per node, and the AI serving runtimes in the cluster (**vLLM**, **Ollama**, **KubeRay**, **HuggingFace TGI**).
 - **Workload Autoscaling (HPA)**: Dedicated autoscaling view with replica ranges, utilization vs. thresholds, and scaling conditions.
-- **Interactive xterm.js Web Terminal**: Full ANSI PTY terminal powered by `@xterm/xterm` with `@kubernetes/client-node` container `Exec` streaming, command history, and quick diagnostic shortcuts.
+- **Web Terminal**: Runs commands in a container through the Kubernetes `exec` API, with history and shortcuts, in an `@xterm/xterm` terminal. Each command runs in its own shell, so `cd` and variables do not carry over, and interactive programs such as `vim` are not supported.
 - **Dynamic CRD Explorer**: Auto-discover, search, and inspect Custom Resource Definitions (Cert-Manager, Istio, Prometheus, Karpenter, Kyverno) with live YAML viewing.
 - **Gateway API Dashboard**: First-class support for `gateway.networking.k8s.io` (`Gateway`, `HTTPRoute`) with listener protocols, ports, and backends.
 - **Live Pod Log Streaming**: Real-time log inspection with container selectors, auto-refresh follow mode, filtering, one-click AI log diagnosis, and clipboard/download export.
 - **Interactive Topology Map**: End-to-end visual dependency graph tracing traffic from Ingress → Service → Deployment → Pod → Node.
 - **Comprehensive Workload Management**: Pods, Deployments, StatefulSets, DaemonSets, Jobs, and CronJobs with instant scale, restart, trigger, and delete actions.
 - **Storage, Config & Secrets**: PersistentVolumes, claims, storage classes, ConfigMaps, and Secrets with YAML inspection.
-- **Security & CIS Audits**: Cluster vulnerability assessments with category scoring and remediation guidance.
-- **Helm Hub**: Deployed Helm releases, curated charts, quick install, rollback and uninstall.
-- **Dual-Mode Operation**: Connects directly to real clusters via your local KubeConfig, with a built-in interactive demo engine (`NEXT_PUBLIC_DEMO_MODE=true`) when no cluster is reachable.
+- **Security Checks**: Checks workloads, network, RBAC and configuration for common risks, with a score per category and a way to fix each finding. It does not scan images for CVEs and is not a CIS benchmark audit.
+- **Helm Hub**: Releases in the cluster, popular charts, install, rollback and uninstall. Install, rollback and uninstall need the `helm` command on the machine that runs the dashboard.
+- **Demo mode**: Sample data for every screen, used when `NEXT_PUBLIC_DEMO_MODE=true` or when there is no kubeconfig. If a configured cluster cannot be reached, the dashboard shows an error instead of sample data.
 
 ---
 
-## 🤖 AI Error Diagnostics Copilot
+## 🤖 AI Diagnostics
 
-The dashboard features an integrated **Site Reliability Engineering (SRE) AI Diagnostics Copilot** that automatically diagnoses unhealthy workloads, container crash loops, and failed deployment rollouts.
+Open a failing pod and choose **Diagnose with AI** to get the likely cause, the impact and the next steps.
 
 ```
 +-----------------------------------------------------------------------------------+
-|  Sparkles AI Error Diagnostics Copilot                                            |
+|  Pod Diagnosis                                                                    |
 |  Target Pod: payment-service-5c4d6f789-qx7k2 • production • [CRITICAL]            |
 +-----------------------------------------------------------------------------------+
-|  Provider: Google Gemini (gemini-1.5-flash)                                       |
+|  Provider: Google Gemini (gemini-3.8-flash)                                       |
 |                                                                                   |
 |  Summary:                                                                         |
 |  Container 'payment-gateway' was terminated by Linux OOM Killer (Exit Code 137). |
@@ -65,95 +65,90 @@ The dashboard features an integrated **Site Reliability Engineering (SRE) AI Dia
 
 ### Supported Providers & Models
 
-| Provider | Supported Models | Authentication | Endpoint |
+| Provider | Suggested Models | Authentication | Endpoint |
 |---|---|---|---|
-| **OpenAI** | `gpt-4o-mini`, `gpt-4o`, `gpt-4-turbo`, `o1-mini` | Bearer API Key | `https://api.openai.com/v1` |
-| **Google Gemini** | `gemini-1.5-flash`, `gemini-1.5-pro`, `gemini-2.0-flash` | Gemini API Key | Google AI Studio REST API |
-| **Anthropic Claude** | `claude-3-5-sonnet`, `claude-3-5-haiku`, `claude-3-opus` | `x-api-key` | `https://api.anthropic.com/v1` |
+| **OpenAI** | `gpt-6-luna` | Bearer API Key | `https://api.openai.com/v1` |
+| **Google Gemini** | `gemini-3.8-flash` | Gemini API Key | Google AI Studio REST API |
+| **Anthropic Claude** | `claude-opus-5-6`, `claude-sonnet-5-6`, `claude-haiku-5-5` | `x-api-key` | `https://api.anthropic.com/v1` |
 | **Local / Custom LLM** | `llama3`, `mistral`, `deepseek-r1`, `qwen2.5`, any custom | Optional API Key | `http://localhost:11434/v1` (Ollama/vLLM) |
 
 ### Setting Up Your API Key in Dashboard Settings
 
 1. Navigate to **Dashboard Settings** (`/dashboard/settings`).
-2. Locate the **AI Error Diagnostics Copilot** section.
+2. Find the **AI Diagnostics** section.
 3. Toggle the switch to **Enabled**.
 4. Select your preferred **AI Provider** and **Model**.
-5. Enter your **API Key** (masked with an eye toggle for security). Keys are saved securely in browser storage (`localStorage`) and never committed to version control.
+5. Enter your **API Key**. It stays in the browser's `sessionStorage` until you close the tab, and goes to the provider through the dashboard server.
 6. If using **Ollama** or **vLLM**, select **Custom / Local** and configure your local endpoint (e.g. `http://localhost:11434/v1`).
 7. Click **Test Connection** to immediately verify API connectivity.
-8. Click **Save Changes**.
+8. Click **Save**.
 
 > [!TIP]
-> **Zero-Key Out-of-the-Box Heuristics**: If you do not have an API key configured, the dashboard automatically routes diagnostic queries through its built-in expert Kubernetes heuristic engine. It instantly identifies `OOMKilled` (137), `ImagePullBackOff`, binary missing (`127`/`126`), permission errors, and network timeouts with exact `kubectl` remediation commands.
+> **No API key?** The dashboard then uses built-in rules for `OOMKilled` (137), `ImagePullBackOff`, missing or non-executable commands (`127`/`126`), permission errors and network timeouts.
 
 ---
 
 ## 💰 FinOps & Cost Optimizer
 
-Kubernetes Dashboard includes a complete **FinOps & Cloud Cost Optimization Suite** (`/dashboard/finops`) engineered to eradicate idle cluster spend, right-size overprovisioned workloads, and provide granular financial attribution.
+`/dashboard/finops` estimates what the cluster costs, who uses it, and what could be smaller. The figures come from list prices and resource requests, so your real bill depends on instance types and discounts.
 
 ```
 +-------------------------------------------------------------------------------------------+
 |  FinOps & Cost Optimizer                                                                  |
-|  Pricing Profile: AWS (EKS / gp3) • Live Attribution                                      |
+|  Prices: AWS (EKS / gp3)                                                                  |
 +-------------------------------------------------------------------------------------------+
-|  [ Monthly Run Rate ]    [ Potential Savings ]    [ Idle / Wasted ]    [ Efficiency Score ]|
-|      $4,342 / mo             -$1,055 / mo             $890 / mo             69% (Grade B)  |
-|   ~$145/day (32 vCPU)      24.3% reducible         Over-requested RAM    Target: >80%     |
+|  Monthly cost          Potential savings     Unclaimed capacity    Capacity in use        |
+|  $8,079 a month        $320 a month          $2,560 a month        68%, Grade C           |
 +-------------------------------------------------------------------------------------------+
 ```
 
 ### Core FinOps Capabilities
 
-- **Multi-Cloud Pricing Profiles**: Switch seamlessly between **AWS EKS**, **Google Cloud GKE**, **Azure AKS**, or **Bare-Metal / Custom** pricing rates ($/vCPU-hr, $/GB-hr, $/Storage-GB, $/GPU-hr).
-- **Automated Workload Right-Sizing**: Detects containers with excessive CPU/memory allocations compared to actual usage, providing 1-click `kubectl set resources` commands and immediate remediation.
-- **Orphaned Storage Detection**: Identifies unattached PersistentVolumes and claims (e.g. orphaned gp3/pd-standard volumes) accumulating unnecessary monthly cloud charges.
-- **Node Consolidation & Bin-Packing**: Spots underutilized worker nodes (<20% allocation) and provides safe `cordon` and `drain` workflows to downscale node groups.
-- **Namespace Cost Attribution**: Granular percentage and monetary breakdown showing exact CPU, Memory, Storage, and GPU costs per namespace with efficiency scoring.
-- **14-Day Trajectory Forecasting**: Compares current spending trajectories against optimized potential run rates.
-- **FinOps Audit Export**: One-click JSON export for financial stakeholders, finance teams, and platform engineering audits.
+- **Pricing profiles**: AWS EKS, Google Cloud GKE, Azure AKS or bare metal.
+- **Right-sizing**: Compares requests with current usage and suggests smaller ones. Apply them with one click or copy the `kubectl set resources` command. Needs metrics-server, and looks at usage at that moment, so check peak usage first.
+- **Unused storage**: Finds volumes and claims that no pod uses.
+- **Node consolidation**: Points out nodes with little on them and shows the command to drain them. You decide and run it yourself.
+- **Cost per namespace**: CPU, memory, storage and GPU cost, with how much of the requests is used.
+- **Forecast**: Current cost compared with the cost after the recommendations.
+- **Export**: The whole report as JSON.
 
 ---
 
-## 🔄 GitOps ArgoCD & Flux Hub
+## 🔄 GitOps Hub
 
-Kubernetes Dashboard provides a multi-engine **GitOps Command Center** (`/dashboard/gitops`) unifying continuous deployment fleets managed by **ArgoCD** and **Flux v2**.
+`/dashboard/gitops` shows what **Argo CD** and **Flux v2** manage in the cluster. The tools must already be installed there.
 
 ```
 +-------------------------------------------------------------------------------------------+
-|  GitOps ArgoCD & Flux Hub                                                                 |
-|  Engines: [All Engines] [ArgoCD] [Flux v2]                                                |
+|  GitOps                                                                                   |
+|  [All Engines] [Argo CD] [Flux]                                                           |
 +-------------------------------------------------------------------------------------------+
-|  [ Managed Apps ]         [ Sync Status ]          [ Health Status ]      [ Cluster Drift ]|
-|      6 apps                 4 / 6 Synced              4 Healthy           3 drifted fields|
-|  4 Argo • 2 Flux          2 Out of Sync            1 Degraded              Live vs Git diff|
+|  Applications          Synced                Healthy               Drift                  |
+|  6                     5 of 6                5 of 6                1 resource             |
 +-------------------------------------------------------------------------------------------+
 ```
 
 ### Core GitOps Capabilities
 
-- **Unified Multi-Engine Support**: Seamlessly observes and manages **ArgoCD** (`Application`, `ApplicationSet`) alongside **Flux v2** (`Kustomization`, `GitRepository`, `HelmRelease`).
-- **Live Configuration Drift Detection**: Instantly compares declared Git manifests against live Kubernetes API states. Detects out-of-band manual changes (e.g., manual replica scaling or memory adjustments).
-- **Interactive Drift Diff Inspector**: Shows field-level side-by-side diffs between Git targets and live cluster resources.
-- **One-Click Reconciliation**: Trigger immediate manual synchronizations (`argocd app sync` or `flux reconcile kustomization`) with live toast feedback.
-- **Reconciliation Suspension**: Pause auto-sync or suspend reconciler loops for maintenance windows without editing Git repositories.
-- **Git Commit & Audit Trail**: Full timeline of reconciled Git commit hashes, commit messages, authors, and execution statuses.
+- **Both engines**: **Argo CD** (`Application`, `ApplicationSet`) and **Flux v2** (`Kustomization`, `GitRepository`, `HelmRelease`).
+- **Drift**: Lists the resources Argo CD reports as different from Git. Flux does not report this, so Flux resources have no drift view.
+- **Drift details**: The value in Git next to the value in the cluster, where Argo CD provides both.
+- **Sync**: Starts a sync in Argo CD or a reconciliation in Flux.
+- **Suspend and resume**: Turns automated sync off and on. If the resource itself is managed from Git, Git can turn it on again.
+- **History**: The syncs recorded on the resources. Argo CD keeps a limited number, and Flux keeps the last revision.
 
 ---
 
 ## 📦 Container Registry & Docker Hub Explorer
 
-The dashboard includes a dedicated **Container Registry & Docker Hub Explorer** (`/dashboard/registry`) that lets you search, inspect, and deploy any container image directly to your Kubernetes cluster without opening a terminal.
+`/dashboard/registry` finds images on Docker Hub and runs them in your cluster.
 
 ```
 +-------------------------------------------------------------------------------------------+
-|  Image Registry & Docker Hub                                  [@johndoe (Connected)] [⟳]   |
+|  Image Registry                        [Connect account] [Refresh] [Deploy by name]       |
 +-------------------------------------------------------------------------------------------+
-|  [ Registry Status ]      [ Target Cluster ]      [ Deploy Pipeline ]    [ Indexed Images ]|
-|    @johndoe (Docker Hub)    docker-desktop (Live)   Native K8s API         52,633 Available|
-+-------------------------------------------------------------------------------------------+
-|  [🔍 Search images on Docker Hub (e.g. nginx, redis, postgres)...]   [Filter: All Sources ▾] |
-|  [All] [Official Images] [Databases] [Web Servers] [Languages & Runtimes] [My Repositories] |
+|  Search for an image or a publisher, such as redis or bitnami        [All sources v]      |
+|  [All] [Databases] [Web Servers] [Languages & Runtimes] [Monitoring & Tools] [Base OS]    |
 +-------------------------------------------------------------------------------------------+
 |  +------------------------+  +------------------------+  +------------------------+        |
 |  | nginx                  |  | redis                  |  | postgres               |        |
@@ -167,12 +162,12 @@ The dashboard includes a dedicated **Container Registry & Docker Hub Explorer** 
 
 ### Core Registry Capabilities
 
-- **Docker Hub Account Connection**: Connect your Docker Hub username and Personal Access Token (PAT) via Dashboard Settings or the Registry header.
-- **Search Public & Private Repositories**: Instant live search querying Docker Hub v2 API with debounce, category quick filters (Databases, Web Servers, Runtimes, Tools), and personal private repository tabs.
-- **Multi-Arch Tag Inspector**: Inspect live image tags (`latest`, `alpine`, `slim`, versioned releases) with compressed download sizes, operating systems, and target architectures (`amd64`, `arm64`, `riscv64`).
-- **1-Click Kubernetes Deployment**: Deploy any image directly onto your cluster as a scalable `Deployment` (with replica control) or standalone `Pod`.
-- **Automated ImagePullSecrets**: Automatically creates and injects `kubernetes.io/dockerconfigjson` secrets so your Kubernetes nodes can pull private images from your Docker account seamlessly.
-- **CLI & Manifest Generator**: Instant copyable `kubectl create deployment...` and `docker pull...` command generators with live preview.
+- **Docker Hub account**: Connect with your username and a Personal Access Token, in Settings or on the Registry screen.
+- **Search**: Public images on Docker Hub, with categories for popular ones. With an account, also the private repositories in your own namespace.
+- **Tags**: Compressed size and architectures (`amd64`, `arm64` and others). Signature tags are left out.
+- **Deploy**: As a Deployment with replicas or as a single Pod, with a port and environment variables.
+- **Image pull secrets**: With a connected account, the dashboard creates the secret in the namespace. Without one, name a secret that already exists.
+- **Commands**: The matching `kubectl` and `docker pull` commands, ready to copy.
 
 ---
 
@@ -182,7 +177,7 @@ The dashboard includes a dedicated **Container Registry & Docker Hub Explorer** 
 
 ```bash
 # Pull and run the dashboard container
-docker run -p 3000:3000 -v ~/.kube/config:/root/.kube/config:ro harshhaareddy/kubernetes-dashboard:latest
+docker run -p 127.0.0.1:3000:3000 -v ~/.kube/config:/home/nextjs/.kube/config:ro harshhaareddy/kubernetes-dashboard:latest
 
 # Access at http://localhost:3000
 ```
@@ -204,6 +199,8 @@ kubectl apply -f k8s/
 # Access via NodePort: http://<node-ip>:30007
 ```
 
+Read the [security notes](#-security-notes) first: anyone who can reach that port can control the cluster.
+
 ---
 
 ## 🛠️ Local Development
@@ -218,7 +215,7 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000) — you are redirected to the Cluster Overview at `/dashboard/overview`.
 
-With `NEXT_PUBLIC_DEMO_MODE=true` in `.env.local` the dashboard runs against the built-in demo engine (sample cluster data, simulated exec, FinOps analytics, GitOps reconciliations, mock AI diagnostics), so you can explore every screen without a real cluster.
+With `NEXT_PUBLIC_DEMO_MODE=true` in `.env.local` the dashboard runs against the built-in demo engine (sample cluster data, simulated exec, FinOps, GitOps and built-in diagnosis rules), so you can explore every screen without a real cluster.
 
 ### Available Commands
 
@@ -233,7 +230,7 @@ With `NEXT_PUBLIC_DEMO_MODE=true` in `.env.local` the dashboard runs against the
 | `npm run check:fix` | Auto-fix Biome lint/format issues |
 | `npm run docker:build` | Build default hardened Alpine container image |
 | `npm run docker:build:distroless` | Build zero-shell Google Distroless container image |
-| `npm run docker:build:chainguard` | Build zero-CVE Chainguard Wolfi container image |
+| `npm run docker:build:chainguard` | Build Chainguard Wolfi container image |
 | `npm run docker:build:debian` | Build glibc-compatible Debian Bookworm Slim image |
 | `npm run docker:run` | Run the Docker container locally |
 | `npm run k8s:deploy` / `k8s:delete` | Apply / remove in-cluster manifests |
@@ -244,10 +241,10 @@ With `NEXT_PUBLIC_DEMO_MODE=true` in `.env.local` the dashboard runs against the
 
 - **Framework**: Next.js 16 (App Router, Turbopack, React Compiler), React 19
 - **UI & Design**: shadcn/ui (radix-nova style), Tailwind CSS v4, Lucide React icons, Recharts visualizations
-- **Diagnostics & GitOps**: AI Diagnostics Engine + FinOps Cost Attribution + ArgoCD/Flux Reconciler Hub
-- **Kubernetes**: `@kubernetes/client-node` with automatic KubeConfig discovery and per-request context switching via cookies
+- **Diagnostics, FinOps & GitOps**: Own API routes on top of the Kubernetes API, no extra services
+- **Kubernetes**: `@kubernetes/client-node` with automatic kubeconfig discovery. Each request names its context in a header, with a cookie as the fallback
 - **Terminal**: `@xterm/xterm` + `@xterm/addon-fit`
-- **Security**: Web Crypto SHA-256 password hashing, Least-Privilege container execution, 0-CVE container profiles
+- **Containers**: Non-root images based on Alpine, Distroless, Chainguard and Debian
 - **Toasts**: sonner
 - **Tooling**: Biome (lint + format), Husky + lint-staged, GitHub Actions CI
 
@@ -258,38 +255,38 @@ With `NEXT_PUBLIC_DEMO_MODE=true` in `.env.local` the dashboard runs against the
 ```
 src/
 ├── app/
-│   ├── api/                  # 30 Kubernetes API routes (pods, nodes, exec, helm, finops, gitops, ai/diagnose, ...)
-│   │   ├── ai/diagnose/      # AI Error Diagnostics Copilot endpoint
+│   ├── api/                  # 34 API routes (pods, nodes, exec, helm, finops, gitops, ai/diagnose, ...)
+│   │   ├── ai/diagnose/      # AI Diagnostics endpoint
 │   │   ├── finops/           # FinOps cost attribution & optimization actions endpoint
-│   │   └── gitops/           # GitOps ArgoCD & Flux reconciliation endpoint
+│   │   └── gitops/           # GitOps endpoint for Argo CD and Flux
 │   ├── (main)/dashboard/     # Dashboard screens (overview, pods, nodes, terminal, monitoring, finops, gitops, ...)
 │   │   ├── finops/           # FinOps & Cost Optimizer screen and attribution tabs
-│   │   ├── gitops/           # GitOps ArgoCD & Flux Hub with drift inspector
+│   │   ├── gitops/           # GitOps screen for Argo CD and Flux
 │   │   ├── monitoring/       # Real-time telemetry and cluster saturation metrics
 │   │   ├── pods/             # Pod fleet view with "Diagnose with AI" action
-│   │   ├── settings/         # Dashboard & AI Copilot API Key configuration
-│   │   └── _components/      # Shared shell: ai-diagnostics-dialog, pod-logs-dialog, sidebar, header
+│   │   ├── settings/         # Dashboard, AI provider and Docker Hub settings
+│   │   └── _components/      # Shared shell: header with the top navigation, dialogs, page header, stat cards
 │   ├── layout.tsx            # Root layout with theme + preferences boot
 │   └── page.tsx              # Redirects to /dashboard/overview
 ├── components/ui/            # shadcn/ui primitives (do not edit directly)
 ├── lib/                      # gitops, finops, ai-diagnostics, k8s-client, k8s-store (demo engine), api-client
-├── navigation/sidebar/       # Sidebar navigation config
+├── navigation/sidebar/       # Entries of the top navigation
 └── config/app-config.ts      # App name, repository, metadata
 ```
 
 ---
 
-## 🛡️ Enterprise Container Security & Image Profiles
+## 🛡️ Container Security & Image Profiles
 
-To meet strict enterprise security, compliance, and zero-trust requirements (CIS Docker Benchmark, NIST SP 800-190, SOC 2, FedRAMP, HIPAA), Kubernetes Dashboard provides **four specialized container profiles**. Organizations can select the profile that aligns with their security posture and runtime requirements.
+There are **four container profiles** to choose from. They follow common hardening practice (non-root, few tools, small images). They are not certified against any compliance standard, and using one does not make a deployment compliant.
 
 ### Profile Comparison Matrix
 
 | Profile | Dockerfile | Base Image | Size | Shell (`/bin/sh`) | Package Manager | Security Controls & Best For |
 |---|---|---|---|---|---|---|
 | **Hardened Alpine** *(Default)* | `Dockerfile` | `node:22-alpine3.23` | ~88 MB | Yes | **Removed** | **Production Balanced.** OS packages upgraded, package manager (`/sbin/apk`) and build tools (`npm`, `npx`, `corepack`) completely stripped, non-root user (`nextjs:1001`), `dumb-init` signal handling. |
-| **Google Distroless** | `Dockerfile.distroless` | `gcr.io/distroless/nodejs22-debian12` | ~76 MB | **None** | **None** | **Maximum Containment.** Zero shell and zero package managers. Attackers gaining RCE cannot spawn interactive shells or download payloads (`curl`/`wget` absent). Runs as `nonroot:65532`. |
-| **Chainguard Wolfi** | `Dockerfile.chainguard` | `cgr.dev/chainguard/node:latest` | ~90 MB | Minimal | **None** | **Zero-CVE Target & Compliance.** Continuous daily rebuilds with upstream patches, signed attestations, and complete SBOM for FedRAMP, SOC 2 Type II, and PCI-DSS audits. Runs as `node:1000`. |
+| **Google Distroless** | `Dockerfile.distroless` | `gcr.io/distroless/nodejs22-debian12` | ~76 MB | **None** | **None** | **Fewest tools.** No shell, package manager, `curl` or `wget`, which leaves an attacker less to work with. Runs as `nonroot:65532`. |
+| **Chainguard Wolfi** | `Dockerfile.chainguard` | `cgr.dev/chainguard/node:latest` | ~90 MB | Minimal | **None** | **Frequently patched base.** Chainguard rebuilds the base image often, with signatures and an SBOM for it. Runs as `node:1000`. |
 | **Debian Bookworm Slim** | `Dockerfile.debian` | `node:22-bookworm-slim` | ~104 MB | Yes | `apt` (cleaned) | **Enterprise APM & Glibc.** High compatibility for native C++ addons and enterprise monitoring/tracing sidecars (Datadog, Dynatrace, New Relic). Hardened with non-root user (`nextjs:1001`). |
 
 ---
@@ -301,11 +298,11 @@ To meet strict enterprise security, compliance, and zero-trust requirements (CIS
    - Profiles enforce dedicated unprivileged system users: `nextjs` (UID 1001), `nonroot` (UID 65532), or `node` (UID 1000).
 2. **Build Tool & Package Manager Stripping**:
    - `npm`, `npx`, `corepack`, and their 40+ bundled CLI dependencies are completely removed from production runtime images, eliminating attack surfaces.
-   - Package manager binaries (`apk`, `apt-get`) and caches are wiped from the final runner stages.
+   - The Alpine image also removes `apk`. The Debian image keeps `apt`, with its caches cleared.
 3. **PID 1 Signal Handling & Zombie Reaping**:
-   - Integrated with `dumb-init` to properly trap and forward POSIX signals (`SIGTERM`, `SIGINT`) for graceful pod shutdown during Kubernetes rolling deployments.
+   - The Alpine and Debian images use `dumb-init` to properly trap and forward POSIX signals (`SIGTERM`, `SIGINT`) for graceful pod shutdown during Kubernetes rolling deployments.
 4. **Shell-Independent Native Healthchecks**:
-   - Health probes execute via Node.js native `fetch()` without invoking an interactive shell or external binary dependencies.
+   - The Alpine and Debian images have a health check that runs through Node.js native `fetch()` without invoking an interactive shell or external binary dependencies.
 5. **Next.js Standalone Multi-Stage Bundling**:
    - Only production server artifacts and tree-shaken dependencies from `.next/standalone` are copied into the image, keeping the footprint under 100 MB.
 
@@ -322,7 +319,7 @@ docker run -p 3000:3000 -v ~/.kube/config:/home/nextjs/.kube/config:ro kubernete
 npm run docker:build:distroless
 docker run -p 3000:3000 -v ~/.kube/config:/home/nonroot/.kube/config:ro kubernetes-dashboard:distroless
 
-# Option 3: Chainguard Wolfi (Compliance & Zero-CVE)
+# Option 3: Chainguard Wolfi
 npm run docker:build:chainguard
 docker run -p 3000:3000 -v ~/.kube/config:/home/node/.kube/config:ro kubernetes-dashboard:chainguard
 
@@ -360,11 +357,14 @@ spec:
 
 ## 🔐 Security Notes
 
-- The dashboard uses your **local KubeConfig** (`loadFromDefault`) — it never stores credentials.
-- AI Copilot API keys are stored in client session storage and never sent to external servers except directly to the configured inference provider.
-- In-cluster deployments read the ServiceAccount token with the RBAC rules in `k8s/rbac.yaml`.
+> [!WARNING]
+> **The API has no authentication.** The sign-in page only runs in the browser, and its demo account is published in this repository. The API routes behind it, including secrets, `exec` and delete, answer anyone who can reach the port, with the permissions of your kubeconfig or ServiceAccount. Keep the dashboard on `localhost`, or put it behind a proxy that authenticates users. `k8s/deployment.yaml` also opens NodePort `30007` on every node: remove that Service unless the nodes are on a trusted network.
+
+- It reads your **kubeconfig** (`loadFromDefault`) and does not copy or store it.
+- The AI provider's API key stays in the browser's session storage until you close the tab. The dashboard server passes it to the provider with each diagnosis, together with the pod's details, events and logs, and does not store it.
+- In-cluster deployments use the ServiceAccount with the rules in `k8s/rbac.yaml`. These allow changing and deleting workloads, reading secrets and running commands in containers. The file explains how to make them read-only.
 - Demo mode never touches a real cluster.
-- For our full vulnerability disclosure policy, container hardening controls, and compliance guidelines, see [SECURITY.md](./SECURITY.md).
+- For our full vulnerability disclosure policy, container hardening controls, and deployment guidelines, see [SECURITY.md](./SECURITY.md).
 
 ## 📄 License
 

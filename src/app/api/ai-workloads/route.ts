@@ -1,216 +1,87 @@
-import * as k8s from "@kubernetes/client-node";
 import { type NextRequest, NextResponse } from "next/server";
 
-import { getKubeConfig } from "@/lib/k8s-client";
+import type { AiClusterData, AiWorkloadItem } from "@/lib/api-client";
+import { getRequests, listNodes, listPods } from "@/lib/cluster-data";
+import { errorResponse } from "@/lib/k8s-client";
+import type { Pod } from "@/lib/k8s-store";
 
-export interface GpuCardInfo {
-  model: string;
-  count: number;
-  vramPerCardGb: number;
-  nodeName: string;
-  allocatedGpus: number;
-  temperatureC: number;
-  powerUsageW: number;
-  powerLimitW: number;
-}
+const FRAMEWORKS: { pattern: RegExp; name: string; taskType: string }[] = [
+  { pattern: /vllm/, name: "vLLM", taskType: "LLM Inference" },
+  { pattern: /ollama/, name: "Ollama", taskType: "LLM Inference" },
+  { pattern: /text-generation-inference/, name: "HuggingFace TGI", taskType: "LLM Inference" },
+  { pattern: /text-embeddings-inference/, name: "HuggingFace TEI", taskType: "Embedding" },
+  { pattern: /sglang/, name: "SGLang", taskType: "LLM Inference" },
+  { pattern: /triton/, name: "NVIDIA Triton", taskType: "Model Inference" },
+  { pattern: /(^|\/)ray(-ml|-llm)?[:@]|rayproject/, name: "Ray", taskType: "Distributed Compute" },
+  { pattern: /pytorch/, name: "PyTorch", taskType: "Training" },
+  { pattern: /tensorflow/, name: "TensorFlow", taskType: "Training" },
+];
 
-export interface AiWorkloadItem {
-  id: string;
-  name: string;
-  namespace: string;
-  framework: "vLLM" | "Ollama" | "KubeRay" | "HuggingFace TGI" | "PyTorchJob";
-  modelName: string;
-  taskType: "LLM Inference" | "Embedding" | "Distributed Fine-tuning" | "Agent Serving";
-  replicas: number;
-  gpusAllocated: number;
-  vramUsageGb: number;
-  status: "Serving" | "Running" | "Training" | "Cold";
-  throughputTokensPerSec?: number;
-  p95LatencyMs?: number;
-  nodeName: string;
-  creationTimestamp: string;
-}
+const getFramework = (pod: Pod) =>
+  FRAMEWORKS.find((f) => pod.containers?.some((c) => f.pattern.test(c.image.toLowerCase())));
 
-export interface AiClusterData {
-  inventory: {
-    totalGpus: number;
-    allocatedGpus: number;
-    freeGpus: number;
-    totalVramGb: number;
-    allocatedVramGb: number;
-    gpuUtilizationPct: number;
-  };
-  cards: GpuCardInfo[];
-  workloads: AiWorkloadItem[];
-  runtime: {
-    driverVersion: string;
-    cudaVersion: string;
-    gpuOperatorStatus: string;
-    migMode: boolean;
+const usesGpu = (pod: Pod) => pod.containers?.some((c) => (c.resources?.gpus ?? 0) > 0) ?? false;
+
+function toWorkload(pods: Pod[]): AiWorkloadItem {
+  const [first] = pods;
+  const { kind, name } = first.owner ?? { kind: "Pod", name: first.name };
+  const framework = getFramework(first);
+  const taskType = framework?.taskType ?? "GPU Workload";
+  const ready = pods.filter((p) => p.containers?.every((c) => c.ready)).length;
+  const isActive = pods.some((p) => p.status === "Running");
+  const isStarting = pods.some((p) => ["Pending", "ContainerCreating", "PodInitializing"].includes(p.status));
+  return {
+    id: `${first.namespace}/${kind}/${name}`,
+    name,
+    kind,
+    namespace: first.namespace,
+    framework: framework?.name ?? "Custom",
+    modelName: first.labels?.["ai.model"] ?? first.containers?.find((c) => c.model)?.model,
+    taskType,
+    replicas: pods.length,
+    readyReplicas: ready,
+    gpusAllocated: getRequests(pods.filter((p) => p.node)).gpus,
+    status: isActive ? (taskType === "Training" ? "Training" : "Serving") : isStarting ? "Pending" : "Failed",
+    nodeNames: [...new Set(pods.map((p) => p.node).filter(Boolean))],
+    creationTimestamp: pods.map((p) => p.createdAt).sort()[0],
   };
 }
-
-const DEMO_AI_DATA: AiClusterData = {
-  inventory: {
-    totalGpus: 8,
-    allocatedGpus: 6,
-    freeGpus: 2,
-    totalVramGb: 640,
-    allocatedVramGb: 460,
-    gpuUtilizationPct: 72,
-  },
-  cards: [
-    {
-      model: "NVIDIA H100 SXM5",
-      count: 4,
-      vramPerCardGb: 80,
-      nodeName: "gpu-worker-node-01",
-      allocatedGpus: 4,
-      temperatureC: 64,
-      powerUsageW: 420,
-      powerLimitW: 700,
-    },
-    {
-      model: "NVIDIA A100-SXM4",
-      count: 4,
-      vramPerCardGb: 80,
-      nodeName: "gpu-worker-node-02",
-      allocatedGpus: 2,
-      temperatureC: 56,
-      powerUsageW: 240,
-      powerLimitW: 400,
-    },
-  ],
-  workloads: [
-    {
-      id: "ai-vllm-llama3",
-      name: "vllm-llama3-70b-instruct",
-      namespace: "ai-serving",
-      framework: "vLLM",
-      modelName: "meta-llama/Meta-Llama-3.1-70B-Instruct",
-      taskType: "LLM Inference",
-      replicas: 2,
-      gpusAllocated: 4,
-      vramUsageGb: 310,
-      status: "Serving",
-      throughputTokensPerSec: 1420,
-      p95LatencyMs: 38,
-      nodeName: "gpu-worker-node-01",
-      creationTimestamp: new Date(Date.now() - 86400000 * 5).toISOString(),
-    },
-    {
-      id: "ai-ollama-deepseek",
-      name: "ollama-deepseek-r1",
-      namespace: "ai-serving",
-      framework: "Ollama",
-      modelName: "deepseek-ai/DeepSeek-R1-Distill-Qwen-14B",
-      taskType: "LLM Inference",
-      replicas: 1,
-      gpusAllocated: 1,
-      vramUsageGb: 32,
-      status: "Serving",
-      throughputTokensPerSec: 480,
-      p95LatencyMs: 24,
-      nodeName: "gpu-worker-node-02",
-      creationTimestamp: new Date(Date.now() - 86400000 * 2).toISOString(),
-    },
-    {
-      id: "ai-ray-training",
-      name: "kuberay-lora-tuning",
-      namespace: "ai-training",
-      framework: "KubeRay",
-      modelName: "mistralai/Mistral-7B-v0.3",
-      taskType: "Distributed Fine-tuning",
-      replicas: 1,
-      gpusAllocated: 1,
-      vramUsageGb: 48,
-      status: "Training",
-      nodeName: "gpu-worker-node-02",
-      creationTimestamp: new Date(Date.now() - 3600000 * 6).toISOString(),
-    },
-  ],
-  runtime: {
-    driverVersion: "535.154.05",
-    cudaVersion: "12.4",
-    gpuOperatorStatus: "Healthy (v24.6.0)",
-    migMode: true,
-  },
-};
 
 export async function GET(request: NextRequest) {
-  const { kc, isAvailable } = getKubeConfig(request);
-  const isDemoMode = process.env.NEXT_PUBLIC_DEMO_MODE === "true";
-
-  if (isDemoMode || !isAvailable) {
-    return NextResponse.json(DEMO_AI_DATA);
-  }
-
   try {
-    const coreApi = kc.makeApiClient(k8s.CoreV1Api);
-    const [nodesRes, podsRes] = await Promise.all([coreApi.listNode(), coreApi.listPodForAllNamespaces()]);
+    const [nodes, pods] = await Promise.all([listNodes(request), listPods(request, undefined)]);
+    const cards = nodes
+      .filter((n) => n.gpu)
+      .map((node) => ({
+        model: node.gpu?.model ?? "GPU",
+        count: node.gpu?.count ?? 0,
+        vramPerCardGb: node.gpu?.memoryGb,
+        nodeName: node.name,
+        allocatedGpus: getRequests(pods.filter((p) => p.node === node.name)).gpus,
+      }));
+    const total = cards.reduce((sum, c) => sum + c.count, 0);
+    const allocated = cards.reduce((sum, c) => sum + c.allocatedGpus, 0);
 
-    let totalGpus = 0;
-    let allocatedGpus = 0;
-    const discoveredCards: GpuCardInfo[] = [];
-
-    for (const node of nodesRes.items) {
-      const cap = node.status?.capacity || {};
-      const gpuCap = parseInt(cap["nvidia.com/gpu"] || cap["amd.com/gpu"] || "0", 10);
-      const gpuModel =
-        node.metadata?.labels?.["nvidia.com/gpu.product"] ||
-        node.metadata?.labels?.["node.kubernetes.io/instance-type"] ||
-        (gpuCap > 0 ? "NVIDIA Accelerator" : "");
-
-      if (gpuCap > 0) {
-        totalGpus += gpuCap;
-        const podsOnNode = podsRes.items.filter((p) => p.spec?.nodeName === node.metadata?.name);
-        let gpusUsedOnNode = 0;
-
-        podsOnNode.forEach((p) => {
-          p.spec?.containers?.forEach((c) => {
-            const req = c.resources?.requests?.["nvidia.com/gpu"] || c.resources?.limits?.["nvidia.com/gpu"] || "0";
-            gpusUsedOnNode += parseInt(req, 10) || 0;
-          });
-        });
-
-        allocatedGpus += gpusUsedOnNode;
-        discoveredCards.push({
-          model: gpuModel || "NVIDIA GPU",
-          count: gpuCap,
-          vramPerCardGb: 80,
-          nodeName: node.metadata?.name || "",
-          allocatedGpus: gpusUsedOnNode,
-          temperatureC: 62,
-          powerUsageW: 350,
-          powerLimitW: 600,
-        });
-      }
+    const groups = new Map<string, Pod[]>();
+    for (const pod of pods) {
+      if (pod.phase === "Succeeded" || (!usesGpu(pod) && !getFramework(pod))) continue;
+      const key = `${pod.namespace}/${pod.owner?.kind ?? "Pod"}/${pod.owner?.name ?? pod.name}`;
+      groups.set(key, [...(groups.get(key) ?? []), pod]);
     }
-
-    if (totalGpus === 0) {
-      // Cluster has no physical GPU nodes registered; return demo cloud-native GPU set
-      return NextResponse.json(DEMO_AI_DATA);
-    }
-
-    const freeGpus = Math.max(0, totalGpus - allocatedGpus);
-    const totalVramGb = totalGpus * 80;
-    const allocatedVramGb = allocatedGpus * 80;
-
-    return NextResponse.json({
+    return NextResponse.json<AiClusterData>({
       inventory: {
-        totalGpus,
-        allocatedGpus,
-        freeGpus,
-        totalVramGb,
-        allocatedVramGb,
-        gpuUtilizationPct: totalGpus > 0 ? Math.round((allocatedGpus / totalGpus) * 100) : 0,
+        totalGpus: total,
+        allocatedGpus: allocated,
+        freeGpus: Math.max(0, total - allocated),
+        totalVramGb: cards.every((c) => c.vramPerCardGb !== undefined)
+          ? cards.reduce((sum, c) => sum + c.count * (c.vramPerCardGb ?? 0), 0)
+          : undefined,
+        allocationPct: total > 0 ? Math.round((allocated / total) * 100) : 0,
       },
-      cards: discoveredCards,
-      workloads: DEMO_AI_DATA.workloads,
-      runtime: DEMO_AI_DATA.runtime,
+      cards,
+      workloads: [...groups.values()].map(toWorkload).sort((a, b) => b.gpusAllocated - a.gpusAllocated),
     });
   } catch (error) {
-    console.warn("Error reading GPU node hardware, using fallback:", error);
-    return NextResponse.json(DEMO_AI_DATA);
+    return errorResponse(error);
   }
 }

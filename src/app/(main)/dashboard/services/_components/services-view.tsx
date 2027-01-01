@@ -1,14 +1,17 @@
 "use client";
 
 import { EllipsisVertical, FileCode2, Globe, Network, RefreshCw, Search, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { toast } from "sonner";
-
+import { useState } from "react";
+import { ConfirmDialog, type ConfirmRequest, deleteRequest } from "@/app/(main)/dashboard/_components/confirm-dialog";
+import { LoadError } from "@/app/(main)/dashboard/_components/load-error";
+import { PageHeader } from "@/app/(main)/dashboard/_components/page-header";
+import { SectionTabsList, SectionTabsTrigger } from "@/app/(main)/dashboard/_components/section-tabs";
+import { TableEmpty, TableLoading } from "@/app/(main)/dashboard/_components/table-state";
 import { useNamespaces } from "@/app/(main)/dashboard/_components/use-namespaces";
-import { YamlViewerDialog } from "@/app/(main)/dashboard/_components/yaml-viewer-dialog";
+import { type YamlTarget, YamlViewerDialog } from "@/app/(main)/dashboard/_components/yaml-viewer-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -20,125 +23,71 @@ import {
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { apiClient, type Ingress, type Service } from "@/lib/api-client";
+import { Tabs, TabsContent } from "@/components/ui/tabs";
+import { useClusterData } from "@/hooks/use-cluster-data";
+import { apiClient } from "@/lib/api-client";
+import { formatAge } from "@/lib/k8s-format";
+
+const SERVICE_TYPE_STYLES: Record<string, string> = {
+  LoadBalancer: "border-transparent bg-foreground/8 text-foreground",
+  NodePort: "border-transparent bg-foreground/8 text-foreground",
+};
 
 export function ServicesView() {
-  const [services, setServices] = useState<Service[]>([]);
-  const [ingresses, setIngresses] = useState<Ingress[]>([]);
   const namespaces = useNamespaces();
-  const [loading, setLoading] = useState(true);
-  const [isRefreshing, setIsRefreshing] = useState(false);
   const [search, setSearch] = useState("");
   const [namespaceFilter, setNamespaceFilter] = useState("all");
+  const [yamlTarget, setYamlTarget] = useState<YamlTarget | null>(null);
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
 
-  const [yamlDialog, setYamlDialog] = useState<{ open: boolean; kind: string; name: string; namespace: string }>({
-    open: false,
-    kind: "",
-    name: "",
-    namespace: "",
-  });
-
-  const fetchData = useCallback(async () => {
-    try {
-      setIsRefreshing(true);
-      const ns = namespaceFilter === "all" ? undefined : namespaceFilter;
-      const [servicesData, ingressData] = await Promise.all([apiClient.getServices(ns), apiClient.getIngresses(ns)]);
-      setServices(servicesData);
-      setIngresses(ingressData);
-    } catch (err) {
-      toast.error(`Failed to fetch services: ${err instanceof Error ? err.message : "Unknown error"}`);
-    } finally {
-      setLoading(false);
-      setIsRefreshing(false);
-    }
-  }, [namespaceFilter]);
-  useEffect(() => {
-    void fetchData();
-  }, [fetchData]);
-
-  const filteredServices = useMemo(
-    () => services.filter((s) => !search || s.name.toLowerCase().includes(search.toLowerCase())),
-    [services, search],
-  );
-  const filteredIngresses = useMemo(
-    () => ingresses.filter((i) => !search || i.name.toLowerCase().includes(search.toLowerCase())),
-    [ingresses, search],
+  const { data, error, loading, refreshing, refresh } = useClusterData(
+    async () => {
+      const [services, ingresses] = await Promise.all([
+        apiClient.getServices(namespaceFilter),
+        apiClient.getIngresses(namespaceFilter),
+      ]);
+      return { services, ingresses };
+    },
+    { key: namespaceFilter },
   );
 
-  const handleDelete = async (kind: string, name: string, namespace: string) => {
-    try {
-      await apiClient.deleteResource(kind, name, namespace);
-      toast.success(`${kind} ${name} deleted`);
-      await fetchData();
-    } catch (err) {
-      toast.error(`Failed to delete: ${err instanceof Error ? err.message : "Unknown error"}`);
-    }
-  };
-
-  const serviceTypeBadge = (type: string) => {
-    switch (type) {
-      case "LoadBalancer":
-        return (
-          <Badge className="gap-1 border border-violet-500/30 bg-violet-500/5 text-[10px]" variant="outline">
-            {type}
-          </Badge>
-        );
-      case "NodePort":
-        return (
-          <Badge className="gap-1 border border-amber-500/30 bg-amber-500/5 text-[10px]" variant="outline">
-            {type}
-          </Badge>
-        );
-      default:
-        return (
-          <Badge variant="outline" className="text-[10px]">
-            {type}
-          </Badge>
-        );
-    }
-  };
+  const matches = (name: string) => name.toLowerCase().includes(search.trim().toLowerCase());
+  const filteredServices = (data?.services ?? []).filter((s) => matches(s.name));
+  const filteredIngresses = (data?.ingresses ?? []).filter((i) => matches(i.name) || i.hosts.some(matches));
 
   return (
     <div className="flex flex-col gap-4">
+      <PageHeader
+        title="Services & Ingress"
+        description="Cluster networking: stable service endpoints and HTTP(S) ingress routing rules."
+      >
+        <div className="relative w-full md:w-64">
+          <Search className="text-muted-foreground absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2" />
+          <Input
+            placeholder="Search services and ingresses..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="h-8 pl-8 text-xs"
+          />
+        </div>
+        <Button variant="outline" size="sm" onClick={refresh} disabled={refreshing}>
+          <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
+          Refresh
+        </Button>
+      </PageHeader>
+      <LoadError error={error} onRetry={refresh} retrying={refreshing} />
       <Card>
-        <CardHeader className="border-b">
-          <div>
-            <CardTitle className="flex items-center gap-2 text-xl leading-none">
-              <Network className="text-primary size-5" />
-              Services & Ingress
-            </CardTitle>
-            <CardDescription className="mt-1 max-w-xl leading-snug">
-              Cluster networking: stable service endpoints and HTTP(S) ingress routing rules.
-            </CardDescription>
-          </div>
-          <CardAction className="flex w-full flex-wrap items-center gap-2">
-            <div className="relative w-full md:w-64">
-              <Search className="text-muted-foreground absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2" />
-              <Input
-                placeholder="Search services..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                className="h-8 pl-8 text-xs"
-              />
-            </div>
-            <Button variant="outline" size="sm" onClick={fetchData} disabled={isRefreshing}>
-              <RefreshCw className={`size-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
-              Refresh
-            </Button>
-          </CardAction>
-        </CardHeader>
         <CardContent className="flex flex-col gap-4 px-0">
           <div className="flex flex-wrap items-center justify-between gap-3 px-4">
             <Select value={namespaceFilter} onValueChange={setNamespaceFilter}>
-              <SelectTrigger size="sm" className="w-44">
+              <SelectTrigger size="sm" className="w-60">
                 <span className="text-muted-foreground">Namespace:</span>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent align="start">
                 <SelectItem value="all">All namespaces</SelectItem>
                 {namespaces.map((ns) => (
-                  <SelectItem key={ns} value={ns} className="font-mono text-xs">
+                  <SelectItem key={ns} value={ns} className="text-xs">
                     {ns}
                   </SelectItem>
                 ))}
@@ -147,10 +96,14 @@ export function ServicesView() {
           </div>
 
           <Tabs defaultValue="services" className="px-4">
-            <TabsList>
-              <TabsTrigger value="services">Services ({filteredServices.length})</TabsTrigger>
-              <TabsTrigger value="ingresses">Ingresses ({filteredIngresses.length})</TabsTrigger>
-            </TabsList>
+            <SectionTabsList>
+              <SectionTabsTrigger value="services" count={filteredServices.length}>
+                Services
+              </SectionTabsTrigger>
+              <SectionTabsTrigger value="ingresses" count={filteredIngresses.length}>
+                Ingresses
+              </SectionTabsTrigger>
+            </SectionTabsList>
 
             <TabsContent value="services" className="mt-4">
               <Table>
@@ -168,36 +121,37 @@ export function ServicesView() {
                 </TableHeader>
                 <TableBody>
                   {loading ? (
-                    <TableRow>
-                      <TableCell colSpan={8} className="text-muted-foreground h-12 text-xs">
-                        Loading services...
-                      </TableCell>
-                    </TableRow>
+                    <TableLoading columns={8} />
                   ) : filteredServices.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={8} className="text-muted-foreground h-20 text-center text-xs">
-                        No services match the current filters
-                      </TableCell>
-                    </TableRow>
+                    <TableEmpty
+                      failed={error !== null}
+                      columns={8}
+                      icon={Network}
+                      message="No services match the current filters"
+                    />
                   ) : (
                     filteredServices.map((svc) => (
                       <TableRow key={`${svc.namespace}-${svc.name}`} className="hover:bg-muted/40">
-                        <TableCell className="font-mono text-xs font-semibold">{svc.name}</TableCell>
+                        <TableCell className="text-xs font-semibold">{svc.name}</TableCell>
                         <TableCell>
-                          <Badge variant="outline" className="font-mono text-[10px]">
+                          <Badge variant="outline" className="text-[10px]">
                             {svc.namespace}
                           </Badge>
                         </TableCell>
-                        <TableCell>{serviceTypeBadge(svc.type)}</TableCell>
-                        <TableCell className="font-mono text-xs">{svc.clusterIP}</TableCell>
-                        <TableCell className="text-muted-foreground hidden font-mono text-xs md:table-cell">
+                        <TableCell>
+                          <Badge variant="outline" className={`text-[10px] ${SERVICE_TYPE_STYLES[svc.type] ?? ""}`}>
+                            {svc.type}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-xs">{svc.clusterIP}</TableCell>
+                        <TableCell className="text-muted-foreground hidden text-xs md:table-cell">
                           {svc.ports}
                         </TableCell>
-                        <TableCell className="text-muted-foreground hidden font-mono text-xs md:table-cell">
+                        <TableCell className="text-muted-foreground hidden text-xs md:table-cell">
                           {svc.externalIPs.length > 0 ? svc.externalIPs.join(", ") : "-"}
                         </TableCell>
-                        <TableCell className="text-muted-foreground hidden font-mono text-xs lg:table-cell">
-                          {svc.age}
+                        <TableCell className="text-muted-foreground hidden text-xs lg:table-cell">
+                          {formatAge(svc.age)}
                         </TableCell>
                         <TableCell>
                           <DropdownMenu>
@@ -207,18 +161,11 @@ export function ServicesView() {
                               </Button>
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end" className="w-44">
-                              <DropdownMenuLabel className="text-[10px] font-bold tracking-wider uppercase">
-                                Actions
-                              </DropdownMenuLabel>
+                              <DropdownMenuLabel>Actions</DropdownMenuLabel>
                               <DropdownMenuSeparator />
                               <DropdownMenuItem
                                 onClick={() =>
-                                  setYamlDialog({
-                                    open: true,
-                                    kind: "Service",
-                                    name: svc.name,
-                                    namespace: svc.namespace,
-                                  })
+                                  setYamlTarget({ kind: "Service", name: svc.name, namespace: svc.namespace })
                                 }
                               >
                                 <FileCode2 /> View YAML
@@ -226,7 +173,7 @@ export function ServicesView() {
                               <DropdownMenuSeparator />
                               <DropdownMenuItem
                                 variant="destructive"
-                                onClick={() => handleDelete("Service", svc.name, svc.namespace)}
+                                onClick={() => setConfirm(deleteRequest("Service", svc.name, svc.namespace))}
                               >
                                 <Trash2 /> Delete
                               </DropdownMenuItem>
@@ -255,30 +202,27 @@ export function ServicesView() {
                 </TableHeader>
                 <TableBody>
                   {loading ? (
-                    <TableRow>
-                      <TableCell colSpan={7} className="text-muted-foreground h-12 text-xs">
-                        Loading ingresses...
-                      </TableCell>
-                    </TableRow>
+                    <TableLoading columns={7} />
                   ) : filteredIngresses.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={7} className="text-muted-foreground h-20 text-center text-xs">
-                        No ingresses match the current filters
-                      </TableCell>
-                    </TableRow>
+                    <TableEmpty
+                      failed={error !== null}
+                      columns={7}
+                      icon={Globe}
+                      message="No ingresses match the current filters"
+                    />
                   ) : (
                     filteredIngresses.map((ing) => (
                       <TableRow key={`${ing.namespace}-${ing.name}`} className="hover:bg-muted/40">
-                        <TableCell className="font-mono text-xs font-semibold">{ing.name}</TableCell>
+                        <TableCell className="text-xs font-semibold">{ing.name}</TableCell>
                         <TableCell>
-                          <Badge variant="outline" className="font-mono text-[10px]">
+                          <Badge variant="outline" className="text-[10px]">
                             {ing.namespace}
                           </Badge>
                         </TableCell>
                         <TableCell className="max-w-[220px]">
                           <div className="flex flex-wrap gap-1">
                             {ing.hosts.map((host) => (
-                              <Badge key={host} variant="outline" className="gap-1 font-mono text-[10px]">
+                              <Badge key={host} variant="outline" className="gap-1 text-[10px]">
                                 <Globe className="size-2.5" />
                                 {host}
                               </Badge>
@@ -288,7 +232,7 @@ export function ServicesView() {
                         <TableCell className="hidden max-w-[260px] md:table-cell">
                           <div className="flex flex-col gap-0.5">
                             {ing.paths.slice(0, 2).map((p, idx) => (
-                              <span key={idx} className="text-muted-foreground truncate font-mono text-[10px]">
+                              <span key={idx} className="text-muted-foreground truncate text-[10px]">
                                 {p.path} → {p.backend}:{p.port}
                               </span>
                             ))}
@@ -302,8 +246,8 @@ export function ServicesView() {
                             {ing.tls ? "TLS" : "None"}
                           </Badge>
                         </TableCell>
-                        <TableCell className="text-muted-foreground hidden font-mono text-xs lg:table-cell">
-                          {ing.age}
+                        <TableCell className="text-muted-foreground hidden text-xs lg:table-cell">
+                          {formatAge(ing.age)}
                         </TableCell>
                         <TableCell>
                           <DropdownMenu>
@@ -313,18 +257,11 @@ export function ServicesView() {
                               </Button>
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end" className="w-44">
-                              <DropdownMenuLabel className="text-[10px] font-bold tracking-wider uppercase">
-                                Actions
-                              </DropdownMenuLabel>
+                              <DropdownMenuLabel>Actions</DropdownMenuLabel>
                               <DropdownMenuSeparator />
                               <DropdownMenuItem
                                 onClick={() =>
-                                  setYamlDialog({
-                                    open: true,
-                                    kind: "Ingress",
-                                    name: ing.name,
-                                    namespace: ing.namespace,
-                                  })
+                                  setYamlTarget({ kind: "Ingress", name: ing.name, namespace: ing.namespace })
                                 }
                               >
                                 <FileCode2 /> View YAML
@@ -332,7 +269,7 @@ export function ServicesView() {
                               <DropdownMenuSeparator />
                               <DropdownMenuItem
                                 variant="destructive"
-                                onClick={() => handleDelete("Ingress", ing.name, ing.namespace)}
+                                onClick={() => setConfirm(deleteRequest("Ingress", ing.name, ing.namespace))}
                               >
                                 <Trash2 /> Delete
                               </DropdownMenuItem>
@@ -349,13 +286,8 @@ export function ServicesView() {
         </CardContent>
       </Card>
 
-      <YamlViewerDialog
-        open={yamlDialog.open}
-        onOpenChange={(open) => setYamlDialog((prev) => ({ ...prev, open }))}
-        resourceKind={yamlDialog.kind}
-        resourceName={yamlDialog.name}
-        namespace={yamlDialog.namespace}
-      />
+      <YamlViewerDialog target={yamlTarget} onClose={() => setYamlTarget(null)} />
+      <ConfirmDialog request={confirm} onClose={() => setConfirm(null)} onDone={refresh} />
     </div>
   );
 }

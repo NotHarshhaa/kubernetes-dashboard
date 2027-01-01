@@ -4,28 +4,66 @@ metadata:
   name: kubernetes-dashboard
   namespace: default
 ---
+# Everyone who can open the dashboard acts with these permissions. For a read-only dashboard, keep only the
+# "get" and "list" verbs and remove the pods/exec and pods/eviction rule.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: kubernetes-dashboard
 rules:
-  # Core Resources
+  # Core resources
   - apiGroups: [ "" ]
-    resources:
-      [ "pods", "pods/log", "pods/status", "services", "nodes", "namespaces", "configmaps", "secrets", "events" ]
-    verbs: [ "get", "list", "watch", "create", "update", "patch", "delete" ]
-  # Workload Apps
+    resources: [ "pods", "services", "namespaces", "configmaps", "secrets", "persistentvolumeclaims" ]
+    verbs: [ "get", "list", "create", "update", "patch", "delete" ]
+  - apiGroups: [ "" ]
+    resources: [ "events", "pods/log", "persistentvolumes", "resourcequotas", "limitranges" ]
+    verbs: [ "get", "list" ]
+  # Cordon and drain
+  - apiGroups: [ "" ]
+    resources: [ "nodes" ]
+    verbs: [ "get", "list", "patch" ]
+  # Pod terminal (exec) and node drain (eviction)
+  - apiGroups: [ "" ]
+    resources: [ "pods/exec", "pods/eviction" ]
+    verbs: [ "get", "create" ]
+  # Workloads
   - apiGroups: [ "apps" ]
     resources: [ "deployments", "deployments/scale", "statefulsets", "statefulsets/scale", "daemonsets", "replicasets" ]
-    verbs: [ "get", "list", "watch", "create", "update", "patch", "delete" ]
-  # Batch Workloads (Jobs & CronJobs)
+    verbs: [ "get", "list", "create", "update", "patch", "delete" ]
   - apiGroups: [ "batch" ]
     resources: [ "jobs", "cronjobs" ]
-    verbs: [ "get", "list", "watch", "create", "update", "patch", "delete" ]
+    verbs: [ "get", "list", "create", "update", "patch", "delete" ]
+  - apiGroups: [ "autoscaling" ]
+    resources: [ "horizontalpodautoscalers" ]
+    verbs: [ "get", "list", "delete" ]
   # Networking
   - apiGroups: [ "networking.k8s.io" ]
-    resources: [ "ingresses" ]
-    verbs: [ "get", "list", "watch", "create", "update", "patch", "delete" ]
+    resources: [ "ingresses", "networkpolicies" ]
+    verbs: [ "get", "list", "delete" ]
+  - apiGroups: [ "gateway.networking.k8s.io" ]
+    resources: [ "gateways", "httproutes" ]
+    verbs: [ "get", "list", "delete" ]
+  # Storage, usage metrics and the security scan
+  - apiGroups: [ "storage.k8s.io" ]
+    resources: [ "storageclasses" ]
+    verbs: [ "get", "list" ]
+  - apiGroups: [ "metrics.k8s.io" ]
+    resources: [ "nodes", "pods" ]
+    verbs: [ "get", "list" ]
+  - apiGroups: [ "rbac.authorization.k8s.io" ]
+    resources: [ "clusterrolebindings" ]
+    verbs: [ "get", "list" ]
+  # CRD explorer. Counting instances of a CRD also needs "list" on that CRD's own resources.
+  - apiGroups: [ "apiextensions.k8s.io" ]
+    resources: [ "customresourcedefinitions" ]
+    verbs: [ "get", "list" ]
+  # GitOps: Argo CD and Flux
+  - apiGroups: [ "argoproj.io" ]
+    resources: [ "applications", "applicationsets" ]
+    verbs: [ "get", "list", "patch" ]
+  - apiGroups: [ "kustomize.toolkit.fluxcd.io", "helm.toolkit.fluxcd.io", "source.toolkit.fluxcd.io" ]
+    resources: [ "kustomizations", "helmreleases", "gitrepositories", "ocirepositories", "helmrepositories" ]
+    verbs: [ "get", "list", "patch" ]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, LogOut, Settings2, ShieldCheck, UserRound } from "lucide-react";
+import { LogOut, Settings2, ShieldCheck, UserRound } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 
@@ -34,16 +34,14 @@ export function AccountMenu() {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
-        className="hover:bg-muted/50 flex h-9 items-center gap-2 rounded-full border pr-1.5 pl-1 transition-colors"
+        className="hover:bg-muted/50 focus-visible:ring-ring/50 flex items-center rounded-full outline-none focus-visible:ring-3"
         aria-label="Account menu"
       >
-        <Avatar className="size-7">
-          <AvatarFallback className="bg-primary/10 text-primary text-xs font-semibold">
+        <Avatar className="size-9">
+          <AvatarFallback className="bg-primary text-primary-foreground text-xs font-medium">
             {getInitials(displayName)}
           </AvatarFallback>
         </Avatar>
-        <span className="hidden max-w-[120px] truncate text-xs font-medium sm:inline">{displayName}</span>
-        <ChevronDown className="text-muted-foreground size-3.5" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-60">
         <DropdownMenuLabel className="font-normal">
@@ -64,9 +62,7 @@ export function AccountMenu() {
           <DropdownMenuItem className="gap-2" onClick={() => router.push("/dashboard/settings")}>
             <UserRound />
             Account
-            <span className="text-muted-foreground ml-auto text-[10px] font-semibold tracking-wider uppercase">
-              {roleLabel}
-            </span>
+            <span className="text-muted-foreground ml-auto text-[10px] font-semibold">{roleLabel}</span>
           </DropdownMenuItem>
           <DropdownMenuItem className="gap-2" onClick={() => router.push("/dashboard/settings")}>
             <Settings2 />
@@ -74,7 +70,7 @@ export function AccountMenu() {
           </DropdownMenuItem>
           <DropdownMenuItem className="gap-2" onClick={() => router.push("/dashboard/security")}>
             <ShieldCheck />
-            Security & CIS
+            Security
           </DropdownMenuItem>
         </DropdownMenuGroup>
         <DropdownMenuSeparator />

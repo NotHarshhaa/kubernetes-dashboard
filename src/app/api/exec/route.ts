@@ -2,90 +2,81 @@ import { PassThrough } from "node:stream";
 
 import * as k8s from "@kubernetes/client-node";
 import { type NextRequest, NextResponse } from "next/server";
-import { getKubeConfig } from "@/lib/k8s-client";
+
+import { errorResponse, getLiveConfig, RequestError } from "@/lib/k8s-client";
 import { k8sStore } from "@/lib/k8s-store";
 
-const DEMO_MODE = process.env.NEXT_PUBLIC_DEMO_MODE === "true";
+const TIMEOUT_MS = 30_000;
+const MAX_OUTPUT = 512 * 1024;
+
+interface ExecRequest {
+  podName?: string;
+  namespace?: string;
+  container?: string;
+  command?: string;
+}
+
+function getExitCode(status: k8s.V1Status): number {
+  if (status.status === "Success") return 0;
+  const cause = status.details?.causes?.find((c) => c.reason === "ExitCode");
+  return Number.parseInt(cause?.message ?? "", 10) || 1;
+}
+
+async function execInPod(kc: k8s.KubeConfig, namespace: string, podName: string, container: string, command: string) {
+  const output = new PassThrough();
+  let text = "";
+  // Both streams write here so that the output keeps the order a terminal would show.
+  output.on("data", (chunk: Buffer) => {
+    if (text.length < MAX_OUTPUT) text += chunk.toString();
+  });
+
+  return new Promise<{ output: string; exitCode: number }>((resolve, reject) => {
+    let socket: { close: () => void } | undefined;
+    const finish = (exitCode: number, note = "") => {
+      clearTimeout(timer);
+      socket?.close();
+      // Let output that arrived with the exit status reach the listener first.
+      setImmediate(() => resolve({ output: text + note, exitCode }));
+    };
+    const timer = setTimeout(
+      () => finish(124, `\nStopped waiting after ${TIMEOUT_MS / 1000}s. Commands that keep running are not supported.`),
+      TIMEOUT_MS,
+    );
+    new k8s.Exec(kc)
+      .exec(namespace, podName, container, ["/bin/sh", "-c", command], output, output, null, false, (status) => {
+        const exitCode = getExitCode(status);
+        finish(exitCode, exitCode !== 0 && !text ? (status.message ?? "") : "");
+      })
+      .then((ws) => {
+        socket = ws;
+        ws.addEventListener("close", () => finish(1));
+      })
+      .catch((error: unknown) => {
+        clearTimeout(timer);
+        const message = error instanceof Error ? error.message : (error as { message?: string })?.message;
+        reject(new RequestError(message || "Could not open a shell in the container", 502));
+      });
+  });
+}
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
+    const body = (await request.json().catch(() => ({}))) as ExecRequest;
     const { podName, namespace, container, command } = body;
-
-    if (!podName || !namespace || !command) {
-      return NextResponse.json({ error: "podName, namespace, and command are required" }, { status: 400 });
+    if (!podName || !namespace || !command?.trim()) {
+      throw new RequestError("podName, namespace and command are required");
     }
+    const kc = getLiveConfig(request);
+    if (!kc) return NextResponse.json(k8sStore.execCommand(podName, namespace, container, command));
 
-    const { kc, isAvailable } = getKubeConfig(request);
-
-    // Attempt real Kubernetes Exec stream when available
-    if (!DEMO_MODE && isAvailable) {
-      try {
-        const exec = new k8s.Exec(kc);
-        const stdout = new PassThrough();
-        const stderr = new PassThrough();
-        let stdoutData = "";
-        let stderrData = "";
-
-        stdout.on("data", (chunk) => {
-          stdoutData += chunk.toString();
-        });
-        stderr.on("data", (chunk) => {
-          stderrData += chunk.toString();
-        });
-
-        const cmdArray = ["/bin/sh", "-c", command];
-        let exitCode = 0;
-
-        await new Promise<void>((resolve, reject) => {
-          const timeout = setTimeout(() => {
-            resolve(); // Return what we have after timeout
-          }, 8000);
-
-          exec
-            .exec(
-              namespace,
-              podName,
-              container || "main",
-              cmdArray,
-              stdout,
-              stderr,
-              null,
-              false,
-              (status: k8s.V1Status) => {
-                clearTimeout(timeout);
-                if (status.status === "Failure") {
-                  exitCode = 1;
-                }
-                resolve();
-              },
-            )
-            .catch((err) => {
-              clearTimeout(timeout);
-              reject(err);
-            });
-        });
-
-        const output = stdoutData || stderrData;
-        if (output || exitCode !== 0) {
-          return NextResponse.json({
-            output: output || "(No output returned)",
-            exitCode,
-            isRealCluster: true,
-          });
-        }
-      } catch (clusterExecErr) {
-        console.warn("Real K8s Exec on pod failed, using store fallback:", { podName, error: clusterExecErr });
-      }
+    let target = container;
+    if (!target) {
+      const pod = await kc.makeApiClient(k8s.CoreV1Api).readNamespacedPod({ name: podName, namespace });
+      target =
+        pod.metadata?.annotations?.["kubectl.kubernetes.io/default-container"] ?? pod.spec?.containers[0]?.name ?? "";
     }
-
-    // Fallback to simulated store exec
-    const result = k8sStore.execCommand(podName, namespace, container || "main", command);
-    return NextResponse.json({
-      ...result,
-      isRealCluster: false,
-    });
+    return NextResponse.json(await execInPod(kc, namespace, podName, target, command));
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : "Exec failed" }, { status: 500 });
+    return errorResponse(error);
   }
 }

@@ -1,4 +1,38 @@
-// Enhanced API Client for all Kubernetes Workloads, Storage, Helm, Security, and Terminal
+// Typed client for the dashboard's API routes, plus the response types they share with the server.
+
+import type { AiSettings, DiagnosticRequest, DiagnosticResult } from "./ai-diagnostics";
+import type {
+  DeployImageRequest,
+  DeployImageResponse,
+  DockerAccount,
+  DockerHubRepository,
+  DockerImageTag,
+} from "./docker-registry";
+import type { FinOpsData } from "./finops";
+import type { GitOpsData } from "./gitops";
+import type {
+  ClusterInfo,
+  ConfigMap,
+  CronJob,
+  DaemonSet,
+  Deployment,
+  HelmChart,
+  HelmRelease,
+  Ingress,
+  Job,
+  Namespace,
+  Node,
+  PersistentVolume,
+  PersistentVolumeClaim,
+  Pod,
+  ResourceEvent,
+  Secret,
+  SecurityReport,
+  Service,
+  StatefulSet,
+  StorageClass,
+} from "./k8s-store";
+
 export type {
   ClusterInfo,
   ConfigMap,
@@ -17,28 +51,6 @@ export type {
   ResourceEvent,
   Secret,
   SecurityFinding,
-  SecurityReport,
-  Service,
-  StatefulSet,
-  StorageClass,
-} from "./k8s-store";
-
-import type {
-  ClusterInfo,
-  ConfigMap,
-  CronJob,
-  DaemonSet,
-  Deployment,
-  HelmChart,
-  HelmRelease,
-  Ingress,
-  Job,
-  Namespace,
-  Node,
-  PersistentVolume,
-  PersistentVolumeClaim,
-  Pod,
-  Secret,
   SecurityReport,
   Service,
   StatefulSet,
@@ -67,10 +79,34 @@ export interface WorkloadSummary {
   };
 }
 
+/** CPU in cores, memory in bytes. */
+export interface NodeUsage {
+  current: number;
+  requested: number;
+  total: number;
+  percentage: number;
+}
+
+export interface NodeResource {
+  name: string;
+  status: Node["status"];
+  pressure: string[];
+  cpu: NodeUsage;
+  memory: NodeUsage;
+  storageCapacity: number;
+  pods: number;
+  maxPods: number;
+}
+
+export interface NodeResources {
+  /** "requests" means the cluster has no metrics-server, so usage shows what pods reserve. */
+  source: "metrics-server" | "requests" | "demo";
+  nodes: NodeResource[];
+}
+
 export interface ActionResponse {
   success: boolean;
   message: string;
-  data?: any;
 }
 
 export interface CustomResourceDefinitionItem {
@@ -83,6 +119,7 @@ export interface CustomResourceDefinitionItem {
   established: boolean;
   categories: string[];
   creationTimestamp: string;
+  /** Absent when the instances could not be counted. */
   instanceCount?: number;
 }
 
@@ -122,441 +159,277 @@ export interface ContextItem {
   isCurrent: boolean;
 }
 
-export type { AiClusterData, AiWorkloadItem, GpuCardInfo } from "@/app/api/ai-workloads/route";
-export type { HorizontalPodAutoscalerItem, HpaMetricTarget } from "@/app/api/autoscaling/route";
+export interface HpaMetricTarget {
+  type: string;
+  currentUtilization?: number;
+  targetUtilization?: number;
+  currentValue?: string;
+  targetValue?: string;
+}
+
+export interface HorizontalPodAutoscalerItem {
+  name: string;
+  namespace: string;
+  targetKind: string;
+  targetName: string;
+  minReplicas: number;
+  maxReplicas: number;
+  currentReplicas: number;
+  desiredReplicas: number;
+  metrics: HpaMetricTarget[];
+  status: "Healthy" | "Scaling" | "AtMax" | "AtMin" | "Warning";
+  lastScaleTime?: string;
+  creationTimestamp: string;
+  conditions: { type: string; status: string; reason?: string; message?: string }[];
+}
+
+export interface GpuCardInfo {
+  model: string;
+  count: number;
+  /** Absent when the node is not labelled by GPU feature discovery. */
+  vramPerCardGb?: number;
+  nodeName: string;
+  allocatedGpus: number;
+}
+
+export interface AiWorkloadItem {
+  id: string;
+  name: string;
+  kind: string;
+  namespace: string;
+  framework: string;
+  modelName?: string;
+  taskType: string;
+  replicas: number;
+  readyReplicas: number;
+  gpusAllocated: number;
+  status: "Serving" | "Training" | "Pending" | "Failed";
+  nodeNames: string[];
+  creationTimestamp: string;
+}
+
+export interface AiClusterData {
+  inventory: {
+    totalGpus: number;
+    allocatedGpus: number;
+    freeGpus: number;
+    /** Absent when the memory of any GPU is unknown. */
+    totalVramGb?: number;
+    allocationPct: number;
+  };
+  cards: GpuCardInfo[];
+  workloads: AiWorkloadItem[];
+}
+
+export interface RegistrySearchResponse {
+  results: DockerHubRepository[];
+  total: number;
+  source: "user-repositories" | "docker-hub" | "curated";
+  matchedNamespace?: string;
+  /** Set when Docker Hub could not be reached and the curated list is shown instead. */
+  warning?: string;
+}
+
+export const CONTEXT_STORAGE_KEY = "k8s-context";
+
+function contextHeader(): Record<string, string> {
+  const active = typeof window === "undefined" ? null : window.localStorage.getItem(CONTEXT_STORAGE_KEY);
+  return active ? { "x-k8s-context": active } : {};
+}
+
+function dockerHeaders(account?: DockerAccount | null): Record<string, string> {
+  return {
+    ...(account?.token ? { "x-docker-token": account.token } : {}),
+    ...(account?.username ? { "x-docker-username": account.username } : {}),
+  };
+}
+
+type QueryParams = Record<string, string | number | boolean | undefined | null>;
+
+function withQuery(path: string, params: QueryParams): string {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null && value !== "") query.set(key, String(value));
+  }
+  const text = query.toString();
+  return text ? `${path}?${text}` : path;
+}
+
+const scope = (namespace?: string) => (namespace === "all" ? undefined : namespace);
 
 class ApiClient {
-  private baseUrl: string;
-
-  constructor() {
-    this.baseUrl = "";
-  }
-
-  private async fetchJson<T>(endpoint: string, options?: RequestInit): Promise<T> {
-    const url = `${this.baseUrl}${endpoint}`;
-    const contextHeader: Record<string, string> = {};
-    if (typeof window !== "undefined") {
-      const active = localStorage.getItem("k8s-context");
-      if (active) {
-        contextHeader["x-k8s-context"] = active;
-      }
-    }
-
-    const response = await fetch(url, {
+  private async request(endpoint: string, options?: RequestInit): Promise<Response> {
+    const response = await fetch(endpoint, {
+      cache: "no-store",
       ...options,
-      headers: {
-        "Content-Type": "application/json",
-        ...contextHeader,
-        ...(options?.headers || {}),
-      },
+      headers: { "Content-Type": "application/json", ...contextHeader(), ...options?.headers },
     });
-
     if (!response.ok) {
-      let errorMessage = `HTTP ${response.status}: ${response.statusText}`;
+      let message = `HTTP ${response.status}: ${response.statusText}`;
       try {
-        const errorJson = await response.json();
-        if (errorJson.message || errorJson.error) {
-          errorMessage = errorJson.message || errorJson.error;
-        }
+        const body = (await response.json()) as { message?: string; error?: string };
+        message = body.message || body.error || message;
       } catch {
-        // Fall back to a generic HTTP error message.
+        // Not JSON: keep the generic HTTP error message.
       }
-      throw new Error(errorMessage);
+      throw new Error(message);
     }
-
-    return response.json();
+    return response;
   }
 
-  async getClusterInfo(): Promise<ClusterInfo> {
-    return this.fetchJson<ClusterInfo>("/api/cluster");
+  private async get<T>(path: string, params: QueryParams = {}, headers?: Record<string, string>): Promise<T> {
+    return (await this.request(withQuery(path, params), { headers })).json();
   }
 
-  async getPods(namespace?: string): Promise<Pod[]> {
-    const query = namespace && namespace !== "all" ? `?namespace=${encodeURIComponent(namespace)}` : "";
-    return this.fetchJson<Pod[]>(`/api/pods${query}`);
+  private async post<T>(path: string, body: unknown): Promise<T> {
+    return (await this.request(path, { method: "POST", body: JSON.stringify(body) })).json();
   }
 
-  async getDeployments(namespace?: string): Promise<Deployment[]> {
-    const query = namespace && namespace !== "all" ? `?namespace=${encodeURIComponent(namespace)}` : "";
-    return this.fetchJson<Deployment[]>(`/api/deployments${query}`);
+  private action(action: string, resourceKind: string, resourceName: string, namespace = "", replicas?: number) {
+    return this.post<ActionResponse>("/api/actions", { action, resourceKind, resourceName, namespace, replicas });
   }
 
-  async getStatefulSets(namespace?: string): Promise<StatefulSet[]> {
-    const query = namespace && namespace !== "all" ? `?namespace=${encodeURIComponent(namespace)}` : "";
-    return this.fetchJson<StatefulSet[]>(`/api/statefulsets${query}`);
+  // --- Cluster ---
+  getClusterInfo = () => this.get<ClusterInfo>("/api/cluster");
+  getNodes = () => this.get<Node[]>("/api/nodes");
+  getNodeResources = () => this.get<NodeResources>("/api/resources");
+  getNamespaces = () => this.get<Namespace[]>("/api/namespaces");
+  getEvents = (namespace?: string) => this.get<ResourceEvent[]>("/api/activities", { namespace: scope(namespace) });
+  getContexts = () => this.get<{ currentContext: string; demo: boolean; contexts: ContextItem[] }>("/api/contexts");
+
+  async switchContext(context: string): Promise<ActionResponse & { currentContext: string }> {
+    const result = await this.post<ActionResponse & { currentContext: string }>("/api/contexts", { context });
+    window.localStorage.setItem(CONTEXT_STORAGE_KEY, context);
+    return result;
   }
 
-  async getDaemonSets(namespace?: string): Promise<DaemonSet[]> {
-    const query = namespace && namespace !== "all" ? `?namespace=${encodeURIComponent(namespace)}` : "";
-    return this.fetchJson<DaemonSet[]>(`/api/daemonsets${query}`);
-  }
+  // --- Workloads ---
+  getPods = (namespace?: string) => this.get<Pod[]>("/api/pods", { namespace: scope(namespace) });
+  getDeployments = (namespace?: string) => this.get<Deployment[]>("/api/deployments", { namespace: scope(namespace) });
+  getStatefulSets = (namespace?: string) =>
+    this.get<StatefulSet[]>("/api/statefulsets", { namespace: scope(namespace) });
+  getDaemonSets = (namespace?: string) => this.get<DaemonSet[]>("/api/daemonsets", { namespace: scope(namespace) });
+  getJobs = (namespace?: string) => this.get<Job[]>("/api/jobs", { namespace: scope(namespace) });
+  getCronJobs = (namespace?: string) => this.get<CronJob[]>("/api/cronjobs", { namespace: scope(namespace) });
+  getWorkloads = (namespace?: string) => this.get<WorkloadSummary>("/api/workloads", { namespace: scope(namespace) });
+  getHPAs = (namespace?: string) =>
+    this.get<HorizontalPodAutoscalerItem[]>("/api/autoscaling", { namespace: scope(namespace) });
+  getAIWorkloads = () => this.get<AiClusterData>("/api/ai-workloads");
 
-  async getJobs(namespace?: string): Promise<Job[]> {
-    const query = namespace && namespace !== "all" ? `?namespace=${encodeURIComponent(namespace)}` : "";
-    return this.fetchJson<Job[]>(`/api/jobs${query}`);
-  }
+  // --- Network and configuration ---
+  getServices = (namespace?: string) => this.get<Service[]>("/api/services", { namespace: scope(namespace) });
+  getIngresses = (namespace?: string) => this.get<Ingress[]>("/api/ingresses", { namespace: scope(namespace) });
+  getGateways = (namespace?: string) => this.get<GatewayItem[]>("/api/gateways", { namespace: scope(namespace) });
+  getHTTPRoutes = (namespace?: string) =>
+    this.get<HTTPRouteItem[]>("/api/gateways", { type: "routes", namespace: scope(namespace) });
+  getConfigMaps = (namespace?: string) =>
+    this.get<ConfigMap[]>("/api/config", { kind: "configmaps", namespace: scope(namespace) });
+  /** Lists secrets with their key names only. Use getSecretData to read the values of one secret. */
+  getSecrets = (namespace?: string) =>
+    this.get<Secret[]>("/api/config", { kind: "secrets", namespace: scope(namespace) });
+  /** Base64-encoded values, as Kubernetes stores them. */
+  getSecretData = (name: string, namespace: string) =>
+    this.get<Record<string, string>>("/api/config", { kind: "secrets", namespace, name });
+  getStorageData = (namespace?: string) => this.get<StorageData>("/api/storage", { namespace: scope(namespace) });
+  getCRDs = () => this.get<CustomResourceDefinitionItem[]>("/api/crds");
+  getSecurityReport = () => this.get<SecurityReport>("/api/security");
 
-  async getCronJobs(namespace?: string): Promise<CronJob[]> {
-    const query = namespace && namespace !== "all" ? `?namespace=${encodeURIComponent(namespace)}` : "";
-    return this.fetchJson<CronJob[]>(`/api/cronjobs${query}`);
-  }
+  // --- Helm ---
+  getHelmReleases = (namespace?: string) =>
+    this.get<HelmRelease[]>("/api/helm", { action: "releases", namespace: scope(namespace) });
+  getHelmCharts = () => this.get<HelmChart[]>("/api/helm", { action: "charts" });
+  installHelmChart = (chartName: string, releaseName: string, namespace: string) =>
+    this.post<ActionResponse>("/api/helm", { action: "install", chartName, releaseName, namespace });
+  rollbackHelmRelease = (releaseName: string, namespace: string, revision: number) =>
+    this.post<ActionResponse>("/api/helm", { action: "rollback", releaseName, namespace, revision });
+  uninstallHelmRelease = (releaseName: string, namespace: string) =>
+    this.post<ActionResponse>("/api/helm", { action: "uninstall", releaseName, namespace });
 
-  async getWorkloads(namespace?: string): Promise<WorkloadSummary> {
-    const query = namespace && namespace !== "all" ? `?namespace=${encodeURIComponent(namespace)}` : "";
-    return this.fetchJson<WorkloadSummary>(`/api/workloads${query}`);
-  }
-
-  async getServices(namespace?: string): Promise<Service[]> {
-    const query = namespace && namespace !== "all" ? `?namespace=${encodeURIComponent(namespace)}` : "";
-    return this.fetchJson<Service[]>(`/api/services${query}`);
-  }
-
-  async getIngresses(namespace?: string): Promise<Ingress[]> {
-    const query = namespace && namespace !== "all" ? `?namespace=${encodeURIComponent(namespace)}` : "";
-    return this.fetchJson<Ingress[]>(`/api/ingresses${query}`);
-  }
-
-  async getConfigMaps(namespace?: string): Promise<ConfigMap[]> {
-    const query = namespace && namespace !== "all" ? `?namespace=${encodeURIComponent(namespace)}` : "";
-    return this.fetchJson<ConfigMap[]>(
-      `/api/config?kind=configmaps${query ? `&namespace=${encodeURIComponent(namespace!)}` : ""}`,
-    );
-  }
-
-  async getSecrets(namespace?: string): Promise<Secret[]> {
-    const query = namespace && namespace !== "all" ? `?namespace=${encodeURIComponent(namespace)}` : "";
-    return this.fetchJson<Secret[]>(
-      `/api/config?kind=secrets${query ? `&namespace=${encodeURIComponent(namespace!)}` : ""}`,
-    );
-  }
-
-  async getNodes(): Promise<Node[]> {
-    return this.fetchJson<Node[]>("/api/nodes");
-  }
-
-  async getNamespaces(): Promise<Namespace[]> {
-    return this.fetchJson<Namespace[]>("/api/namespaces");
-  }
-
-  // --- Storage API ---
-  async getStorageData(namespace?: string): Promise<StorageData> {
-    const query = namespace && namespace !== "all" ? `?namespace=${encodeURIComponent(namespace)}` : "";
-    return this.fetchJson<StorageData>(`/api/storage${query}`);
-  }
-
-  // --- Helm API ---
-  async getHelmReleases(namespace?: string): Promise<HelmRelease[]> {
-    const query = namespace && namespace !== "all" ? `?namespace=${encodeURIComponent(namespace)}` : "";
-    return this.fetchJson<HelmRelease[]>(
-      `/api/helm?action=releases${query ? `&namespace=${encodeURIComponent(namespace!)}` : ""}`,
-    );
-  }
-
-  async getHelmCharts(): Promise<HelmChart[]> {
-    return this.fetchJson<HelmChart[]>("/api/helm?action=charts");
-  }
-
-  async installHelmChart(chartName: string, releaseName: string, namespace: string): Promise<HelmRelease> {
-    return this.fetchJson<HelmRelease>("/api/helm", {
-      method: "POST",
-      body: JSON.stringify({ action: "install", chartName, releaseName, namespace }),
-    });
-  }
-
-  async rollbackHelmRelease(releaseName: string, namespace: string, revision: number): Promise<ActionResponse> {
-    return this.fetchJson<ActionResponse>("/api/helm", {
-      method: "POST",
-      body: JSON.stringify({ action: "rollback", releaseName, namespace, revision }),
-    });
-  }
-
-  async uninstallHelmRelease(releaseName: string, namespace: string): Promise<ActionResponse> {
-    return this.fetchJson<ActionResponse>("/api/helm", {
-      method: "POST",
-      body: JSON.stringify({ action: "uninstall", releaseName, namespace }),
-    });
-  }
-
-  // --- Security & CIS Benchmark API ---
-  async getSecurityReport(): Promise<SecurityReport> {
-    return this.fetchJson<SecurityReport>("/api/security");
-  }
-
-  // --- Container Exec Terminal API ---
-  async execCommand(
-    podName: string,
-    namespace: string,
-    container: string,
-    command: string,
-  ): Promise<{ output: string; exitCode: number }> {
-    return this.fetchJson<{ output: string; exitCode: number }>("/api/exec", {
-      method: "POST",
-      body: JSON.stringify({ podName, namespace, container, command }),
-    });
-  }
-
-  // --- Common Mutations ---
-  async scaleDeployment(name: string, namespace: string, replicas: number): Promise<ActionResponse> {
-    return this.fetchJson<ActionResponse>("/api/actions", {
-      method: "POST",
-      body: JSON.stringify({ action: "scale", resourceKind: "Deployment", resourceName: name, namespace, replicas }),
-    });
-  }
-
-  async scaleStatefulSet(name: string, namespace: string, replicas: number): Promise<ActionResponse> {
-    return this.fetchJson<ActionResponse>("/api/actions", {
-      method: "POST",
-      body: JSON.stringify({ action: "scale", resourceKind: "StatefulSet", resourceName: name, namespace, replicas }),
-    });
-  }
-
-  async restartDeployment(name: string, namespace: string): Promise<ActionResponse> {
-    return this.fetchJson<ActionResponse>("/api/actions", {
-      method: "POST",
-      body: JSON.stringify({ action: "restart", resourceKind: "Deployment", resourceName: name, namespace }),
-    });
-  }
-
-  async restartDaemonSet(name: string, namespace: string): Promise<ActionResponse> {
-    return this.fetchJson<ActionResponse>("/api/actions", {
-      method: "POST",
-      body: JSON.stringify({ action: "restart", resourceKind: "DaemonSet", resourceName: name, namespace }),
-    });
-  }
-
-  async restartPod(name: string, namespace: string): Promise<ActionResponse> {
-    return this.fetchJson<ActionResponse>("/api/actions", {
-      method: "POST",
-      body: JSON.stringify({ action: "restart", resourceKind: "Pod", resourceName: name, namespace }),
-    });
-  }
-
-  async triggerCronJob(name: string, namespace: string): Promise<ActionResponse> {
-    return this.fetchJson<ActionResponse>("/api/actions", {
-      method: "POST",
-      body: JSON.stringify({ action: "trigger", resourceKind: "CronJob", resourceName: name, namespace }),
-    });
-  }
-
-  async toggleCronJobSuspend(name: string, namespace: string): Promise<ActionResponse> {
-    return this.fetchJson<ActionResponse>("/api/actions", {
-      method: "POST",
-      body: JSON.stringify({ action: "toggle-suspend", resourceKind: "CronJob", resourceName: name, namespace }),
-    });
-  }
-
-  async cordonNode(name: string, cordon: boolean): Promise<ActionResponse> {
-    return this.fetchJson<ActionResponse>("/api/actions", {
-      method: "POST",
-      body: JSON.stringify({
-        action: cordon ? "cordon" : "uncordon",
-        resourceKind: "Node",
-        resourceName: name,
-        namespace: "",
-      }),
-    });
-  }
-
-  async drainNode(name: string): Promise<ActionResponse> {
-    return this.fetchJson<ActionResponse>("/api/actions", {
-      method: "POST",
-      body: JSON.stringify({ action: "drain", resourceKind: "Node", resourceName: name, namespace: "" }),
-    });
-  }
+  // --- Mutations ---
+  scaleDeployment = (name: string, namespace: string, replicas: number) =>
+    this.action("scale", "Deployment", name, namespace, replicas);
+  scaleStatefulSet = (name: string, namespace: string, replicas: number) =>
+    this.action("scale", "StatefulSet", name, namespace, replicas);
+  restartDeployment = (name: string, namespace: string) => this.action("restart", "Deployment", name, namespace);
+  restartStatefulSet = (name: string, namespace: string) => this.action("restart", "StatefulSet", name, namespace);
+  restartDaemonSet = (name: string, namespace: string) => this.action("restart", "DaemonSet", name, namespace);
+  restartPod = (name: string, namespace: string) => this.action("restart", "Pod", name, namespace);
+  triggerCronJob = (name: string, namespace: string) => this.action("trigger", "CronJob", name, namespace);
+  toggleCronJobSuspend = (name: string, namespace: string) => this.action("toggle-suspend", "CronJob", name, namespace);
+  cordonNode = (name: string, cordon: boolean) => this.action(cordon ? "cordon" : "uncordon", "Node", name);
+  drainNode = (name: string) => this.action("drain", "Node", name);
+  cleanupPods = () => this.action("cleanup-pods", "Pod", "");
 
   async deleteResource(kind: string, name: string, namespace: string): Promise<ActionResponse> {
-    return this.fetchJson<ActionResponse>("/api/resources", {
+    const response = await this.request("/api/resources", {
       method: "DELETE",
       body: JSON.stringify({ kind, name, namespace }),
     });
+    return response.json();
   }
 
-  async getPodLogs(namespace: string, podName: string, container?: string): Promise<string> {
-    const query = container ? `?container=${encodeURIComponent(container)}` : "";
-    const headers: Record<string, string> = {};
-    if (typeof window !== "undefined") {
-      const active = localStorage.getItem("k8s-context");
-      if (active) headers["x-k8s-context"] = active;
-    }
-    const res = await fetch(`/api/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(podName)}/logs${query}`, {
-      headers,
+  // --- Logs, terminal and manifests ---
+  async getPodLogs(
+    namespace: string,
+    podName: string,
+    container?: string,
+    options: { previous?: boolean; tailLines?: number } = {},
+  ): Promise<string> {
+    const path = `/api/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(podName)}/logs`;
+    const { logs } = await this.get<{ logs: string }>(path, {
+      container,
+      previous: options.previous || undefined,
+      tailLines: options.tailLines,
     });
-    if (!res.ok) throw new Error("Failed to fetch pod logs");
-    try {
-      const json = await res.json();
-      return json.logs || "";
-    } catch {
-      return res.text();
-    }
+    return logs;
   }
+
+  execCommand = (podName: string, namespace: string, container: string | undefined, command: string) =>
+    this.post<{ output: string; exitCode: number }>("/api/exec", { podName, namespace, container, command });
 
   async getResourceYaml(kind: string, name: string, namespace: string): Promise<string> {
-    const res = await fetch(
-      `/api/resources?kind=${encodeURIComponent(kind)}&name=${encodeURIComponent(name)}&namespace=${encodeURIComponent(namespace || "")}`,
+    return (await this.request(withQuery("/api/resources", { kind, name, namespace }))).text();
+  }
+
+  async exportManifests(): Promise<string> {
+    return (await this.request("/api/resources?export=true")).text();
+  }
+
+  // --- AI diagnostics ---
+  diagnoseWithAi = (request: DiagnosticRequest, settings?: Partial<AiSettings>) =>
+    this.post<DiagnosticResult>("/api/ai/diagnose", { request, settings });
+
+  // --- FinOps ---
+  getFinOpsData = (provider?: string) => this.get<FinOpsData>("/api/finops", { provider });
+  applyFinOpsRecommendation = (recommendationId: string) =>
+    this.post<ActionResponse>("/api/finops", { action: "apply-recommendation", recommendationId });
+
+  // --- GitOps ---
+  getGitOpsData = (engine?: string) => this.get<GitOpsData>("/api/gitops", { engine: scope(engine) });
+  syncGitOpsApp = (appId: string) => this.post<ActionResponse>("/api/gitops", { action: "sync", appId });
+  toggleSuspendGitOpsApp = (appId: string) =>
+    this.post<ActionResponse>("/api/gitops", { action: "toggle-suspend", appId });
+
+  // --- Container registry ---
+  searchRegistry = (query?: string, filter?: string, category?: string, account?: DockerAccount | null) =>
+    this.get<RegistrySearchResponse>("/api/registry/search", { q: query, filter, category }, dockerHeaders(account));
+  getRegistryTags = (image: string, account?: DockerAccount | null) =>
+    this.get<{ image: string; tags: DockerImageTag[]; total: number }>(
+      "/api/registry/tags",
+      { image },
+      dockerHeaders(account),
     );
-    if (!res.ok) throw new Error("Failed to fetch YAML");
-    return res.text();
-  }
-
-  async getContexts(): Promise<{ currentContext: string; contexts: ContextItem[] }> {
-    return this.fetchJson<{ currentContext: string; contexts: ContextItem[] }>("/api/contexts");
-  }
-
-  async switchContext(context: string): Promise<{ success: boolean; currentContext: string; message: string }> {
-    const res = await this.fetchJson<{ success: boolean; currentContext: string; message: string }>("/api/contexts", {
-      method: "POST",
-      body: JSON.stringify({ context }),
-    });
-    if (typeof window !== "undefined") {
-      localStorage.setItem("k8s-context", context);
-    }
-    return res;
-  }
-
-  async getCRDs(): Promise<CustomResourceDefinitionItem[]> {
-    return this.fetchJson<CustomResourceDefinitionItem[]>("/api/crds");
-  }
-
-  async getGateways(namespace?: string): Promise<GatewayItem[]> {
-    const query = namespace && namespace !== "all" ? `?namespace=${encodeURIComponent(namespace)}` : "";
-    return this.fetchJson<GatewayItem[]>(`/api/gateways${query}`);
-  }
-
-  async getHTTPRoutes(namespace?: string): Promise<HTTPRouteItem[]> {
-    const query =
-      namespace && namespace !== "all" ? `?type=routes&namespace=${encodeURIComponent(namespace)}` : "?type=routes";
-    return this.fetchJson<HTTPRouteItem[]>(`/api/gateways${query}`);
-  }
-
-  async getHPAs(namespace?: string): Promise<import("@/app/api/autoscaling/route").HorizontalPodAutoscalerItem[]> {
-    const query = namespace && namespace !== "all" ? `?namespace=${encodeURIComponent(namespace)}` : "";
-    return this.fetchJson<import("@/app/api/autoscaling/route").HorizontalPodAutoscalerItem[]>(
-      `/api/autoscaling${query}`,
-    );
-  }
-
-  async getAIWorkloads(): Promise<import("@/app/api/ai-workloads/route").AiClusterData> {
-    return this.fetchJson<import("@/app/api/ai-workloads/route").AiClusterData>("/api/ai-workloads");
-  }
-
-  async diagnoseWithAi(
-    request: import("@/lib/ai-diagnostics").DiagnosticRequest,
-    settings?: Partial<import("@/lib/ai-diagnostics").AiSettings>,
-  ): Promise<import("@/lib/ai-diagnostics").DiagnosticResult> {
-    return this.fetchJson<import("@/lib/ai-diagnostics").DiagnosticResult>("/api/ai/diagnose", {
-      method: "POST",
-      body: JSON.stringify({ request, settings }),
-    });
-  }
-
-  async getFinOpsData(provider?: string): Promise<import("@/lib/finops").FinOpsData> {
-    const query = provider ? `?provider=${encodeURIComponent(provider)}` : "";
-    return this.fetchJson<import("@/lib/finops").FinOpsData>(`/api/finops${query}`);
-  }
-
-  async applyFinOpsRecommendation(recommendationId: string): Promise<{ success: boolean; message: string }> {
-    return this.fetchJson<{ success: boolean; message: string }>("/api/finops", {
-      method: "POST",
-      body: JSON.stringify({ action: "apply-recommendation", recommendationId }),
-    });
-  }
-
-  async getGitOpsData(engine?: string): Promise<import("@/lib/gitops").GitOpsData> {
-    const query = engine && engine !== "all" ? `?engine=${encodeURIComponent(engine)}` : "";
-    return this.fetchJson<import("@/lib/gitops").GitOpsData>(`/api/gitops${query}`);
-  }
-
-  async syncGitOpsApp(appId: string): Promise<{ success: boolean; message: string }> {
-    return this.fetchJson<{ success: boolean; message: string }>("/api/gitops", {
-      method: "POST",
-      body: JSON.stringify({ action: "sync", appId }),
-    });
-  }
-
-  async toggleSuspendGitOpsApp(appId: string): Promise<{ success: boolean; message: string }> {
-    return this.fetchJson<{ success: boolean; message: string }>("/api/gitops", {
-      method: "POST",
-      body: JSON.stringify({ action: "toggle-suspend", appId }),
-    });
-  }
-
-  async searchRegistry(
-    query?: string,
-    filter?: string,
-    category?: string,
-    dockerAccount?: import("@/lib/docker-registry").DockerAccount | null,
-  ): Promise<{
-    results: import("@/lib/docker-registry").DockerHubRepository[];
-    total: number;
-    source: string;
-    matchedNamespace?: string;
-  }> {
-    const params = new URLSearchParams();
-    if (query) params.set("q", query);
-    if (filter) params.set("filter", filter);
-    if (category) params.set("category", category);
-
-    const headers: Record<string, string> = {};
-    if (dockerAccount?.token) {
-      headers["x-docker-token"] = dockerAccount.token;
-    }
-    if (dockerAccount?.username) {
-      headers["x-docker-username"] = dockerAccount.username;
-    }
-
-    return this.fetchJson<{
-      results: import("@/lib/docker-registry").DockerHubRepository[];
-      total: number;
-      source: string;
-      matchedNamespace?: string;
-    }>(`/api/registry/search?${params.toString()}`, { headers });
-  }
-
-  async getRegistryTags(image: string): Promise<{
-    image: string;
-    tags: import("@/lib/docker-registry").DockerImageTag[];
-    total: number;
-  }> {
-    return this.fetchJson<{
-      image: string;
-      tags: import("@/lib/docker-registry").DockerImageTag[];
-      total: number;
-    }>(`/api/registry/tags?image=${encodeURIComponent(image)}`);
-  }
-
-  async deployRegistryImage(
-    request: import("@/lib/docker-registry").DeployImageRequest,
-  ): Promise<import("@/lib/docker-registry").DeployImageResponse> {
-    return this.fetchJson<import("@/lib/docker-registry").DeployImageResponse>("/api/registry/deploy", {
-      method: "POST",
-      body: JSON.stringify(request),
-    });
-  }
-
-  async authenticateDockerRegistry(
-    username: string,
-    tokenOrPassword: string,
-    registryUrl?: string,
-  ): Promise<{
-    success: boolean;
-    message: string;
-    token?: string;
-    username?: string;
-    registryUrl?: string;
-    connectedAt?: string;
-  }> {
-    return this.fetchJson<{
+  deployRegistryImage = (request: DeployImageRequest) =>
+    this.post<DeployImageResponse>("/api/registry/deploy", request);
+  authenticateDockerRegistry = (username: string, tokenOrPassword: string, registryUrl?: string) =>
+    this.post<{
       success: boolean;
       message: string;
       token?: string;
-      username?: string;
-      registryUrl?: string;
-      connectedAt?: string;
-    }>("/api/registry/auth", {
-      method: "POST",
-      body: JSON.stringify({ username, tokenOrPassword, registryUrl }),
-    });
-  }
+      username: string;
+      registryUrl: string;
+      connectedAt: string;
+    }>("/api/registry/auth", { username, tokenOrPassword, registryUrl });
 }
 
 export const apiClient = new ApiClient();

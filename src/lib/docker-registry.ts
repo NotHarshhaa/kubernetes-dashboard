@@ -22,7 +22,10 @@ export interface DockerImageTag {
 export interface DockerAccount {
   username: string;
   email?: string;
+  /** Docker Hub session token, for browsing private repositories. */
   token?: string;
+  /** The access token as entered, for image pull secrets. Kept for the browser session only. */
+  pullToken?: string;
   isConnected: boolean;
   registryUrl?: string;
   connectedAt?: string;
@@ -39,6 +42,8 @@ export interface DeployImageRequest {
   env?: { name: string; value: string }[];
   useImagePullSecret?: boolean;
   secretName?: string;
+  /** When given, the pull secret is created or updated with these credentials. */
+  registryCredentials?: { server: string; username: string; password: string };
 }
 
 export interface DeployImageResponse {
@@ -197,59 +202,64 @@ export const CURATED_DOCKER_IMAGES: DockerHubRepository[] = [
   },
 ];
 
-const DOCKER_ACCOUNT_STORAGE_KEY = "k8s_docker_account";
+export const DOCKER_HUB_REGISTRY = "https://index.docker.io/v1/";
 
+function getRegistryHost(registryUrl: string): string {
+  try {
+    return new URL(registryUrl.includes("://") ? registryUrl : `https://${registryUrl}`).host.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+export function isDockerHub(registryUrl?: string): boolean {
+  if (!registryUrl) return true;
+  const host = getRegistryHost(registryUrl);
+  return ["docker.io", "docker.com"].some((domain) => host === domain || host.endsWith(`.${domain}`));
+}
+
+/** Builds "host/name:tag". Names that already carry a registry host, tag or digest keep theirs. */
+export function toImageReference(image: string, tag?: string, registryUrl?: string): string {
+  const name = image.trim();
+  const [first] = name.split("/");
+  const hasHost = name.includes("/") && (first.includes(".") || first.includes(":") || first === "localhost");
+  const host = registryUrl && !isDockerHub(registryUrl) && !hasHost ? `${getRegistryHost(registryUrl)}/` : "";
+  const hasVersion = name.includes("@") || (name.split("/").pop() ?? "").includes(":");
+  return `${host}${name}${hasVersion || !tag ? "" : `:${tag}`}`;
+}
+
+const DOCKER_ACCOUNT_STORAGE_KEY = "k8s_docker_account";
+const DOCKER_SECRETS_STORAGE_KEY = `${DOCKER_ACCOUNT_STORAGE_KEY}_sec`;
+
+/** The account profile is remembered; its tokens only live as long as the browser session. */
 export function getStoredDockerAccount(): DockerAccount | null {
   if (typeof window === "undefined") return null;
   try {
-    const raw =
-      window.sessionStorage.getItem(DOCKER_ACCOUNT_STORAGE_KEY) ||
-      window.localStorage.getItem(DOCKER_ACCOUNT_STORAGE_KEY);
-    if (!raw) return null;
-    const account = JSON.parse(raw) as DockerAccount;
-    // Retrieve ephemeral token if present
-    const cred = window.sessionStorage.getItem(`${DOCKER_ACCOUNT_STORAGE_KEY}_sec`);
-    if (cred) {
-      try {
-        account.token = decodeURIComponent(atob(cred));
-      } catch {
-        // Ignore decode errors
-      }
-    }
-    return account;
+    const profile = window.localStorage.getItem(DOCKER_ACCOUNT_STORAGE_KEY);
+    const secrets = window.sessionStorage.getItem(DOCKER_SECRETS_STORAGE_KEY);
+    // Without its tokens the account can do nothing, so it counts as disconnected.
+    if (!profile || !secrets) return null;
+    const { token, pullToken } = JSON.parse(secrets) as Pick<DockerAccount, "token" | "pullToken">;
+    return { ...(JSON.parse(profile) as DockerAccount), token, pullToken };
   } catch {
     return null;
   }
 }
 
 export function saveStoredDockerAccount(account: DockerAccount): void {
-  if (typeof window === "undefined") return;
+  const { token, pullToken, ...profile } = account;
   try {
-    // Separate non-sensitive metadata from sensitive tokens
-    const publicProfile: DockerAccount = {
-      username: account.username,
-      isConnected: account.isConnected,
-      registryUrl: account.registryUrl,
-      connectedAt: account.connectedAt,
-    };
-    // Store non-sensitive profile in sessionStorage (with fallback)
-    window.sessionStorage.setItem(DOCKER_ACCOUNT_STORAGE_KEY, JSON.stringify(publicProfile));
-    window.localStorage.setItem(DOCKER_ACCOUNT_STORAGE_KEY, JSON.stringify(publicProfile));
-
-    // Store credentials only in ephemeral sessionStorage with obfuscation
-    if (account.token) {
-      window.sessionStorage.setItem(`${DOCKER_ACCOUNT_STORAGE_KEY}_sec`, btoa(encodeURIComponent(account.token)));
-    }
+    window.localStorage.setItem(DOCKER_ACCOUNT_STORAGE_KEY, JSON.stringify(profile));
+    window.sessionStorage.setItem(DOCKER_SECRETS_STORAGE_KEY, JSON.stringify({ token, pullToken }));
   } catch {
-    // Ignore storage quota or security errors
+    // Storage is full or blocked: the account stays connected until the page is reloaded.
   }
 }
 
 export function clearStoredDockerAccount(): void {
   if (typeof window === "undefined") return;
   try {
-    window.sessionStorage.removeItem(DOCKER_ACCOUNT_STORAGE_KEY);
-    window.sessionStorage.removeItem(`${DOCKER_ACCOUNT_STORAGE_KEY}_sec`);
+    window.sessionStorage.removeItem(DOCKER_SECRETS_STORAGE_KEY);
     window.localStorage.removeItem(DOCKER_ACCOUNT_STORAGE_KEY);
   } catch {
     // Ignore

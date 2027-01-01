@@ -1,14 +1,17 @@
 "use client";
 
-import { EllipsisVertical, Eye, EyeOff, FileCode2, FolderKey, KeyRound, RefreshCw, Search, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
-import { toast } from "sonner";
-
+import { EllipsisVertical, Eye, FileCode2, FolderKey, KeyRound, RefreshCw, Search, Trash2 } from "lucide-react";
+import { useState } from "react";
+import { ConfirmDialog, type ConfirmRequest, deleteRequest } from "@/app/(main)/dashboard/_components/confirm-dialog";
+import { LoadError } from "@/app/(main)/dashboard/_components/load-error";
+import { PageHeader } from "@/app/(main)/dashboard/_components/page-header";
+import { SectionTabsList, SectionTabsTrigger } from "@/app/(main)/dashboard/_components/section-tabs";
+import { TableEmpty, TableLoading } from "@/app/(main)/dashboard/_components/table-state";
 import { useNamespaces } from "@/app/(main)/dashboard/_components/use-namespaces";
-import { YamlViewerDialog } from "@/app/(main)/dashboard/_components/yaml-viewer-dialog";
+import { type YamlTarget, YamlViewerDialog } from "@/app/(main)/dashboard/_components/yaml-viewer-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -20,60 +23,35 @@ import {
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { apiClient, type ConfigMap, type Secret } from "@/lib/api-client";
+import { Tabs, TabsContent } from "@/components/ui/tabs";
+import { useClusterData } from "@/hooks/use-cluster-data";
+import { apiClient } from "@/lib/api-client";
+import { formatAge } from "@/lib/k8s-format";
+
+import { ConfigDataDialog, type ConfigTarget } from "./config-data-dialog";
 
 export function ConfigView() {
-  const [configMaps, setConfigMaps] = useState<ConfigMap[]>([]);
-  const [secrets, setSecrets] = useState<Secret[]>([]);
   const namespaces = useNamespaces();
-  const [loading, setLoading] = useState(true);
-  const [isRefreshing, setIsRefreshing] = useState(false);
   const [search, setSearch] = useState("");
   const [namespaceFilter, setNamespaceFilter] = useState("all");
-  const [revealedSecrets, setRevealedSecrets] = useState<string[]>([]);
+  const [dataTarget, setDataTarget] = useState<ConfigTarget | null>(null);
+  const [yamlTarget, setYamlTarget] = useState<YamlTarget | null>(null);
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
 
-  const [yamlDialog, setYamlDialog] = useState<{ open: boolean; kind: string; name: string; namespace: string }>({
-    open: false,
-    kind: "",
-    name: "",
-    namespace: "",
-  });
+  const { data, error, loading, refreshing, refresh } = useClusterData(
+    async () => {
+      const [configMaps, secrets] = await Promise.all([
+        apiClient.getConfigMaps(namespaceFilter),
+        apiClient.getSecrets(namespaceFilter),
+      ]);
+      return { configMaps, secrets };
+    },
+    { key: namespaceFilter },
+  );
 
-  const fetchData = useCallback(async () => {
-    try {
-      setIsRefreshing(true);
-      const ns = namespaceFilter === "all" ? undefined : namespaceFilter;
-      const [cmData, secretData] = await Promise.all([apiClient.getConfigMaps(ns), apiClient.getSecrets(ns)]);
-      setConfigMaps(cmData);
-      setSecrets(secretData);
-    } catch (err) {
-      toast.error(`Failed to fetch config resources: ${err instanceof Error ? err.message : "Unknown error"}`);
-    } finally {
-      setLoading(false);
-      setIsRefreshing(false);
-    }
-  }, [namespaceFilter]);
-  useEffect(() => {
-    void fetchData();
-  }, [fetchData]);
-
-  const matches = (name: string) => !search || name.toLowerCase().includes(search.toLowerCase());
-  const filteredConfigMaps = configMaps.filter((c) => matches(c.name));
-  const filteredSecrets = secrets.filter((s) => matches(s.name));
-
-  const toggleReveal = (key: string) =>
-    setRevealedSecrets((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
-
-  const handleDelete = async (kind: string, name: string, namespace: string) => {
-    try {
-      await apiClient.deleteResource(kind, name, namespace);
-      toast.success(`${kind} ${name} deleted`);
-      await fetchData();
-    } catch (err) {
-      toast.error(`Failed to delete: ${err instanceof Error ? err.message : "Unknown error"}`);
-    }
-  };
+  const matches = (name: string) => name.toLowerCase().includes(search.trim().toLowerCase());
+  const filteredConfigMaps = (data?.configMaps ?? []).filter((c) => matches(c.name));
+  const filteredSecrets = (data?.secrets ?? []).filter((s) => matches(s.name));
 
   const rowMenu = (kind: string, name: string, namespace: string) => (
     <DropdownMenu>
@@ -83,13 +61,13 @@ export function ConfigView() {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-44">
-        <DropdownMenuLabel className="text-[10px] font-bold tracking-wider uppercase">Actions</DropdownMenuLabel>
+        <DropdownMenuLabel>Actions</DropdownMenuLabel>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={() => setYamlDialog({ open: true, kind, name, namespace })}>
+        <DropdownMenuItem onClick={() => setYamlTarget({ kind, name, namespace })}>
           <FileCode2 /> View YAML
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuItem variant="destructive" onClick={() => handleDelete(kind, name, namespace)}>
+        <DropdownMenuItem variant="destructive" onClick={() => setConfirm(deleteRequest(kind, name, namespace))}>
           <Trash2 /> Delete
         </DropdownMenuItem>
       </DropdownMenuContent>
@@ -98,44 +76,34 @@ export function ConfigView() {
 
   return (
     <div className="flex flex-col gap-4">
+      <PageHeader title="Config & Secrets" description="Configuration and credentials that workloads use.">
+        <div className="relative w-full md:w-64">
+          <Search className="text-muted-foreground absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2" />
+          <Input
+            placeholder="Search resources..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="h-8 pl-8 text-xs"
+          />
+        </div>
+        <Button variant="outline" size="sm" onClick={refresh} disabled={refreshing}>
+          <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
+          Refresh
+        </Button>
+      </PageHeader>
+      <LoadError error={error} onRetry={refresh} retrying={refreshing} />
       <Card>
-        <CardHeader className="border-b">
-          <div>
-            <CardTitle className="flex items-center gap-2 text-xl leading-none">
-              <FolderKey className="text-primary size-5" />
-              Config & Secrets
-            </CardTitle>
-            <CardDescription className="mt-1 max-w-xl leading-snug">
-              Non-sensitive configuration and sensitive credentials mounted by workloads.
-            </CardDescription>
-          </div>
-          <CardAction className="flex w-full flex-wrap items-center gap-2">
-            <div className="relative w-full md:w-64">
-              <Search className="text-muted-foreground absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2" />
-              <Input
-                placeholder="Search resources..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                className="h-8 pl-8 text-xs"
-              />
-            </div>
-            <Button variant="outline" size="sm" onClick={fetchData} disabled={isRefreshing}>
-              <RefreshCw className={`size-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
-              Refresh
-            </Button>
-          </CardAction>
-        </CardHeader>
         <CardContent className="flex flex-col gap-4 px-0">
           <div className="flex flex-wrap items-center justify-between gap-3 px-4">
             <Select value={namespaceFilter} onValueChange={setNamespaceFilter}>
-              <SelectTrigger size="sm" className="w-44">
+              <SelectTrigger size="sm" className="w-60">
                 <span className="text-muted-foreground">Namespace:</span>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent align="start">
                 <SelectItem value="all">All namespaces</SelectItem>
                 {namespaces.map((ns) => (
-                  <SelectItem key={ns} value={ns} className="font-mono text-xs">
+                  <SelectItem key={ns} value={ns} className="text-xs">
                     {ns}
                   </SelectItem>
                 ))}
@@ -144,10 +112,14 @@ export function ConfigView() {
           </div>
 
           <Tabs defaultValue="configmaps" className="px-4">
-            <TabsList>
-              <TabsTrigger value="configmaps">ConfigMaps ({filteredConfigMaps.length})</TabsTrigger>
-              <TabsTrigger value="secrets">Secrets ({filteredSecrets.length})</TabsTrigger>
-            </TabsList>
+            <SectionTabsList>
+              <SectionTabsTrigger value="configmaps" count={filteredConfigMaps.length}>
+                ConfigMaps
+              </SectionTabsTrigger>
+              <SectionTabsTrigger value="secrets" count={filteredSecrets.length}>
+                Secrets
+              </SectionTabsTrigger>
+            </SectionTabsList>
 
             <TabsContent value="configmaps" className="mt-4">
               <Table>
@@ -162,32 +134,45 @@ export function ConfigView() {
                 </TableHeader>
                 <TableBody>
                   {loading ? (
-                    <TableRow>
-                      <TableCell colSpan={5} className="text-muted-foreground h-12 text-xs">
-                        Loading config maps...
-                      </TableCell>
-                    </TableRow>
+                    <TableLoading columns={5} />
                   ) : filteredConfigMaps.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={5} className="text-muted-foreground h-20 text-center text-xs">
-                        No config maps match the current filters
-                      </TableCell>
-                    </TableRow>
+                    <TableEmpty
+                      failed={error !== null}
+                      columns={5}
+                      icon={FolderKey}
+                      message="No config maps match the current filters"
+                    />
                   ) : (
                     filteredConfigMaps.map((cm) => (
                       <TableRow key={`${cm.namespace}-${cm.name}`} className="hover:bg-muted/40">
-                        <TableCell className="font-mono text-xs font-semibold">{cm.name}</TableCell>
+                        <TableCell className="text-xs font-semibold">{cm.name}</TableCell>
                         <TableCell>
-                          <Badge variant="outline" className="font-mono text-[10px]">
+                          <Badge variant="outline" className="text-[10px]">
                             {cm.namespace}
                           </Badge>
                         </TableCell>
                         <TableCell>
-                          <div className="flex flex-wrap gap-1">
+                          <div className="flex flex-wrap items-center gap-1">
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="size-6"
+                              aria-label={`View the data of ${cm.name}`}
+                              onClick={() =>
+                                setDataTarget({
+                                  kind: "ConfigMap",
+                                  name: cm.name,
+                                  namespace: cm.namespace,
+                                  data: cm.data,
+                                })
+                              }
+                            >
+                              <Eye className="size-3" />
+                            </Button>
                             {Object.keys(cm.data)
                               .slice(0, 3)
                               .map((key) => (
-                                <Badge key={key} variant="outline" className="font-mono text-[10px]">
+                                <Badge key={key} variant="outline" className="text-[10px]">
                                   {key}
                                 </Badge>
                               ))}
@@ -198,8 +183,8 @@ export function ConfigView() {
                             )}
                           </div>
                         </TableCell>
-                        <TableCell className="text-muted-foreground hidden font-mono text-xs md:table-cell">
-                          {cm.age}
+                        <TableCell className="text-muted-foreground hidden text-xs md:table-cell">
+                          {formatAge(cm.age)}
                         </TableCell>
                         <TableCell>{rowMenu("ConfigMap", cm.name, cm.namespace)}</TableCell>
                       </TableRow>
@@ -223,32 +208,28 @@ export function ConfigView() {
                 </TableHeader>
                 <TableBody>
                   {loading ? (
-                    <TableRow>
-                      <TableCell colSpan={6} className="text-muted-foreground h-12 text-xs">
-                        Loading secrets...
-                      </TableCell>
-                    </TableRow>
+                    <TableLoading columns={6} />
                   ) : filteredSecrets.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={6} className="text-muted-foreground h-20 text-center text-xs">
-                        No secrets match the current filters
-                      </TableCell>
-                    </TableRow>
+                    <TableEmpty
+                      failed={error !== null}
+                      columns={6}
+                      icon={KeyRound}
+                      message="No secrets match the current filters"
+                    />
                   ) : (
                     filteredSecrets.map((secret) => {
-                      const revealKey = `${secret.namespace}/${secret.name}`;
-                      const revealed = revealedSecrets.includes(revealKey);
+                      const keyCount = Object.keys(secret.data).length;
                       return (
-                        <TableRow key={revealKey} className="hover:bg-muted/40">
-                          <TableCell className="font-mono text-xs font-semibold">{secret.name}</TableCell>
+                        <TableRow key={`${secret.namespace}/${secret.name}`} className="hover:bg-muted/40">
+                          <TableCell className="text-xs font-semibold">{secret.name}</TableCell>
                           <TableCell>
-                            <Badge variant="outline" className="font-mono text-[10px]">
+                            <Badge variant="outline" className="text-[10px]">
                               {secret.namespace}
                             </Badge>
                           </TableCell>
                           <TableCell>
                             <Badge
-                              className="gap-1 border border-amber-500/30 bg-amber-500/5 text-[10px]"
+                              className="gap-1 text-[10px] border-transparent bg-foreground/8 text-foreground"
                               variant="outline"
                             >
                               <KeyRound className="size-2.5" />
@@ -258,15 +239,18 @@ export function ConfigView() {
                           <TableCell>
                             <button
                               type="button"
-                              onClick={() => toggleReveal(revealKey)}
-                              className="text-muted-foreground hover:text-foreground flex items-center gap-1.5 font-mono text-xs transition-colors"
+                              disabled={keyCount === 0}
+                              onClick={() =>
+                                setDataTarget({ kind: "Secret", name: secret.name, namespace: secret.namespace })
+                              }
+                              className="text-muted-foreground enabled:hover:text-foreground focus-visible:ring-ring/50 flex items-center gap-1.5 rounded text-xs transition-colors outline-none focus-visible:ring-3"
                             >
-                              {revealed ? <EyeOff className="size-3" /> : <Eye className="size-3" />}
-                              {Object.keys(secret.data).length} keys
+                              <Eye className="size-3" />
+                              {keyCount} {keyCount === 1 ? "key" : "keys"}
                             </button>
                           </TableCell>
-                          <TableCell className="text-muted-foreground hidden font-mono text-xs md:table-cell">
-                            {secret.age}
+                          <TableCell className="text-muted-foreground hidden text-xs md:table-cell">
+                            {formatAge(secret.age)}
                           </TableCell>
                           <TableCell>{rowMenu("Secret", secret.name, secret.namespace)}</TableCell>
                         </TableRow>
@@ -280,13 +264,9 @@ export function ConfigView() {
         </CardContent>
       </Card>
 
-      <YamlViewerDialog
-        open={yamlDialog.open}
-        onOpenChange={(open) => setYamlDialog((prev) => ({ ...prev, open }))}
-        resourceKind={yamlDialog.kind}
-        resourceName={yamlDialog.name}
-        namespace={yamlDialog.namespace}
-      />
+      <ConfigDataDialog target={dataTarget} onClose={() => setDataTarget(null)} />
+      <YamlViewerDialog target={yamlTarget} onClose={() => setYamlTarget(null)} />
+      <ConfirmDialog request={confirm} onClose={() => setConfirm(null)} onDone={refresh} />
     </div>
   );
 }

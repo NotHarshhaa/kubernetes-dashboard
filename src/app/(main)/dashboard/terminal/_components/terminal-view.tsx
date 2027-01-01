@@ -1,207 +1,119 @@
 "use client";
 
 import { RefreshCw, SquareTerminal } from "lucide-react";
-
-import dynamic from "next/dynamic";
-import { useCallback, useEffect, useState } from "react";
-import { toast } from "sonner";
-
-import { XtermTerminal } from "@/app/(main)/dashboard/_components/xterm-terminal";
+import { useState } from "react";
+import { LazyTerminal } from "@/app/(main)/dashboard/_components/lazy-terminal";
+import { LoadError } from "@/app/(main)/dashboard/_components/load-error";
+import { PageHeader } from "@/app/(main)/dashboard/_components/page-header";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { apiClient, type Pod } from "@/lib/api-client";
+import { useClusterData } from "@/hooks/use-cluster-data";
+import { apiClient } from "@/lib/api-client";
 
-// xterm needs the canvas DOM — never render on the server.
-const XtermTerminalLazy = dynamic(() => Promise.resolve(XtermTerminal), {
-  ssr: false,
-  loading: () => (
-    <div className="flex h-[440px] w-full flex-col items-center justify-center gap-2 rounded-xl bg-slate-950 font-mono text-sm text-slate-500">
-      <RefreshCw className="text-primary size-6 animate-spin" />
-      <span>Initializing xterm.js PTY session...</span>
+interface FieldProps {
+  label: string;
+  value: string;
+  options: string[];
+  onChange: (value: string) => void;
+}
+
+function TargetSelect({ label, value, options, onChange }: FieldProps) {
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <span className="text-muted-foreground text-xs">{label}</span>
+      <Select value={value} onValueChange={onChange}>
+        <SelectTrigger className="w-full text-xs" aria-label={label}>
+          <SelectValue placeholder={`Select ${label.toLowerCase()}`} />
+        </SelectTrigger>
+        <SelectContent>
+          {options.map((option) => (
+            <SelectItem key={option} value={option} className="text-xs">
+              {option}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
     </div>
-  ),
-});
+  );
+}
 
 export function TerminalView() {
-  const [pods, setPods] = useState<Pod[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [selectedPodName, setSelectedPodName] = useState<string>("");
-  const [selectedNamespace, setSelectedNamespace] = useState<string>("default");
-  const [selectedContainer, setSelectedContainer] = useState<string>("main");
+  // A refresh in the background could replace the pod behind a session in use, so it is manual here.
+  const { data, error, loading, refreshing, refresh } = useClusterData(() => apiClient.getPods(), { auto: false });
+  const [chosen, setChosen] = useState<{ namespace?: string; pod?: string; container?: string }>({});
 
-  const fetchPods = useCallback(async () => {
-    try {
-      setLoading(true);
-      const data = await apiClient.getPods();
-      setPods(data);
-      if (data.length > 0 && !selectedPodName) {
-        const firstRunning = data.find((p) => p.status === "Running") || data[0];
-        setSelectedPodName(firstRunning.name);
-        setSelectedNamespace(firstRunning.namespace);
-        setSelectedContainer(firstRunning.containers?.[0]?.name || "main");
-      }
-    } catch (err) {
-      toast.error(`Failed to fetch pods: ${err instanceof Error ? err.message : "Error"}`);
-    } finally {
-      setLoading(false);
-    }
-  }, [selectedPodName]);
-
-  useEffect(() => {
-    void fetchPods();
-  }, [fetchPods]);
-
-  const selectedPod = pods.find((p) => p.name === selectedPodName && p.namespace === selectedNamespace);
-
-  const handleExecuteCommand = async (command: string) => {
-    const contextHeader: Record<string, string> =
-      typeof window !== "undefined" && localStorage.getItem("k8s-context")
-        ? { "x-k8s-context": localStorage.getItem("k8s-context") as string }
-        : {};
-
-    const res = await fetch("/api/exec", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...contextHeader,
-      },
-      body: JSON.stringify({
-        podName: selectedPodName,
-        namespace: selectedNamespace,
-        container: selectedContainer,
-        command,
-      }),
-    });
-
-    if (!res.ok) {
-      const errJson = await res.json().catch(() => ({}));
-      throw new Error(errJson.error || `HTTP ${res.status}`);
-    }
-
-    return res.json();
-  };
-
-  const handlePodChange = (podName: string) => {
-    const pod = pods.find((p) => p.name === podName);
-    setSelectedPodName(podName);
-    if (pod) {
-      setSelectedNamespace(pod.namespace);
-      setSelectedContainer(pod.containers?.[0]?.name || "main");
-    }
-  };
+  // Only running pods can run commands.
+  const pods = (data ?? []).filter((pod) => pod.phase === "Running");
+  const namespaces = [...new Set(pods.map((pod) => pod.namespace))].sort();
+  const namespace = namespaces.includes(chosen.namespace ?? "") ? chosen.namespace : pods[0]?.namespace;
+  const podsInNamespace = pods.filter((pod) => pod.namespace === namespace);
+  const pod = podsInNamespace.find((p) => p.name === chosen.pod) ?? podsInNamespace[0];
+  const containers = (pod?.containers ?? []).map((c) => c.name);
+  const container = containers.includes(chosen.container ?? "") ? chosen.container : containers[0];
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
-        <div className="flex items-center gap-3">
-          <div className="border-primary/20 bg-primary/10 text-primary flex size-10 items-center justify-center rounded-xl border">
-            <SquareTerminal className="size-5" />
-          </div>
-          <div>
-            <h2 className="text-xl font-bold tracking-tight">Kubernetes Web Terminal</h2>
-            <p className="text-muted-foreground mt-0.5 text-xs">
-              High-performance ANSI xterm.js container execution and live shell diagnostics
-            </p>
-          </div>
-        </div>
-
-        <Button variant="outline" size="sm" onClick={fetchPods} disabled={loading}>
-          <RefreshCw className={`mr-2 size-3.5 ${loading ? "animate-spin" : ""}`} />
-          Refresh Pods
+      <PageHeader title="Web Terminal" description="Run commands inside a running container">
+        <Button variant="outline" size="sm" onClick={refresh} disabled={refreshing}>
+          <RefreshCw className={refreshing ? "animate-spin" : ""} />
+          Refresh pods
         </Button>
-      </div>
+      </PageHeader>
 
-      {/* Pod & target selector bar */}
+      <LoadError error={error} onRetry={refresh} retrying={refreshing} />
+
       <Card>
         <CardHeader>
-          <CardTitle className="text-sm">Session Target</CardTitle>
-          <CardDescription className="text-xs">
-            Choose the pod and container to attach the interactive shell to
-          </CardDescription>
+          <CardTitle className="text-sm">Target</CardTitle>
+          <CardDescription className="text-xs">The container needs a shell at /bin/sh</CardDescription>
         </CardHeader>
         <CardContent className="grid gap-3 md:grid-cols-3">
           {loading ? (
-            <>
-              <Skeleton className="h-9" />
-              <Skeleton className="h-9" />
-              <Skeleton className="h-9" />
-            </>
+            Array.from({ length: 3 }, (_, i) => <Skeleton key={i} className="h-13" />)
           ) : (
             <>
-              <div className="flex flex-col gap-1.5">
-                <span className="text-muted-foreground text-[10px] font-semibold tracking-wider uppercase">Pod</span>
-                <Select value={selectedPodName} onValueChange={handlePodChange}>
-                  <SelectTrigger className="h-9 font-mono text-xs">
-                    <SelectValue placeholder="Select pod" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {pods.map((p) => (
-                      <SelectItem key={`${p.namespace}-${p.name}`} value={p.name} className="font-mono text-xs">
-                        {p.name}
-                        <span className="text-muted-foreground ml-2 text-[10px]">{p.namespace}</span>
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <span className="text-muted-foreground text-[10px] font-semibold tracking-wider uppercase">
-                  Namespace
-                </span>
-                <Select value={selectedNamespace} onValueChange={setSelectedNamespace}>
-                  <SelectTrigger className="h-9 font-mono text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {Array.from(new Set(pods.map((p) => p.namespace))).map((ns) => (
-                      <SelectItem key={ns} value={ns} className="font-mono text-xs">
-                        {ns}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <span className="text-muted-foreground text-[10px] font-semibold tracking-wider uppercase">
-                  Container
-                </span>
-                <Select value={selectedContainer} onValueChange={setSelectedContainer}>
-                  <SelectTrigger className="h-9 font-mono text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {(selectedPod?.containers || [{ name: "main" }]).map((c) => (
-                      <SelectItem key={c.name} value={c.name} className="font-mono text-xs">
-                        {c.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+              <TargetSelect
+                label="Namespace"
+                value={namespace ?? ""}
+                options={namespaces}
+                onChange={(value) => setChosen({ namespace: value })}
+              />
+              <TargetSelect
+                label="Pod"
+                value={pod?.name ?? ""}
+                options={podsInNamespace.map((p) => p.name)}
+                onChange={(value) => setChosen({ namespace, pod: value })}
+              />
+              <TargetSelect
+                label="Container"
+                value={container ?? ""}
+                options={containers}
+                onChange={(value) => setChosen({ namespace, pod: pod?.name, container: value })}
+              />
             </>
           )}
         </CardContent>
       </Card>
 
-      {/* Terminal */}
-      {selectedPodName ? (
-        <XtermTerminalLazy
-          key={`${selectedNamespace}-${selectedPodName}-${selectedContainer}`}
-          podName={selectedPodName}
-          namespace={selectedNamespace}
-          container={selectedContainer}
-          onExecuteCommand={handleExecuteCommand}
+      {pod && container ? (
+        <LazyTerminal
+          key={`${pod.namespace}/${pod.name}/${container}`}
+          podName={pod.name}
+          namespace={pod.namespace}
+          container={container}
           height="480px"
         />
       ) : (
-        <Card>
-          <CardContent className="text-muted-foreground flex flex-col items-center gap-2 py-12 text-xs">
-            <SquareTerminal className="size-6 opacity-50" />
-            No pods available for a terminal session
-          </CardContent>
-        </Card>
+        data && (
+          <Card>
+            <CardContent className="text-muted-foreground flex flex-col items-center gap-2 py-12 text-xs">
+              <SquareTerminal className="size-6 opacity-50" />
+              No running pods
+            </CardContent>
+          </Card>
+        )
       )}
     </div>
   );

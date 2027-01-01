@@ -1,11 +1,10 @@
 "use client";
 
-import { Boxes, Check, Container, Copy, Loader2, Plus, Rocket, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Boxes, Container, Copy, Loader2, Plus, Rocket, Trash2 } from "lucide-react";
+import { type FormEvent, useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { useNamespaces } from "@/app/(main)/dashboard/_components/use-namespaces";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -20,438 +19,398 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useLastValue } from "@/hooks/use-last-value";
 import { apiClient } from "@/lib/api-client";
+import { copyText } from "@/lib/browser";
 import {
-  type DeployImageRequest,
   type DockerAccount,
-  type DockerHubRepository,
   type DockerImageTag,
   formatBytes,
   getDefaultPortForImage,
+  isDockerHub,
+  toImageReference,
 } from "@/lib/docker-registry";
+import { isDnsLabel } from "@/lib/k8s-format";
+
+/** An image found on Docker Hub, or one that is typed in by name. */
+export type DeployTarget = { image: string; description: string } | "by-name";
 
 interface DeployImageDialogProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  image: DockerHubRepository | null;
-  dockerAccount: DockerAccount | null;
-  onDeployed?: () => void;
+  target: DeployTarget | null;
+  account: DockerAccount | null;
+  onClose: () => void;
 }
 
-export function DeployImageDialog({ open, onOpenChange, image, dockerAccount, onDeployed }: DeployImageDialogProps) {
+export function DeployImageDialog({ target, account, onClose }: DeployImageDialogProps) {
+  const shown = useLastValue(target);
+  const image = shown && shown !== "by-name" ? shown.image : "";
+  return (
+    <Dialog open={target !== null} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+        <DialogHeader className="pr-8">
+          <DialogTitle className="break-all">Deploy {image || "an image"}</DialogTitle>
+          <DialogDescription className="line-clamp-2">
+            {shown && shown !== "by-name" ? shown.description : "Any image that the nodes of your cluster can pull"}
+          </DialogDescription>
+        </DialogHeader>
+        {shown && <DeployForm key={image} image={image} account={account} onClose={onClose} />}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+const suggestName = (image: string) =>
+  (image.split("/").pop() ?? "")
+    .split(/[:@]/)[0]
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 63);
+
+interface EnvVar {
+  id: number;
+  name: string;
+  value: string;
+}
+
+function DeployForm({
+  image,
+  account,
+  onClose,
+}: {
+  image: string;
+  account: DockerAccount | null;
+  onClose: () => void;
+}) {
   const namespaces = useNamespaces();
+  const [typedImage, setTypedImage] = useState("");
   const [tags, setTags] = useState<DockerImageTag[]>([]);
-  const [loadingTags, setLoadingTags] = useState(false);
+  const [tagsError, setTagsError] = useState<string | null>(null);
+  const [loadingTags, setLoadingTags] = useState(image !== "");
   const [selectedTag, setSelectedTag] = useState("latest");
   const [customTag, setCustomTag] = useState("");
-
   const [workloadType, setWorkloadType] = useState<"deployment" | "pod">("deployment");
-  const [workloadName, setWorkloadName] = useState("");
-  const [targetNamespace, setTargetNamespace] = useState("default");
-  const [replicas, setReplicas] = useState(1);
-  const [port, setPort] = useState<number | string>("");
-  const [envVars, setEnvVars] = useState<{ name: string; value: string }[]>([]);
-  const [usePullSecret, setUsePullSecret] = useState(false);
+  const [name, setName] = useState(suggestName(image));
+  const [namespace, setNamespace] = useState("default");
+  const [replicas, setReplicas] = useState("1");
+  const [port, setPort] = useState(image ? String(getDefaultPortForImage(image)) : "");
+  const [envVars, setEnvVars] = useState<EnvVar[]>([]);
+
+  // Images listed here come from Docker Hub, so the login of another registry is of no use for them.
+  const credentials =
+    account?.pullToken && (!image || isDockerHub(account.registryUrl))
+      ? { server: account.registryUrl ?? "", username: account.username, password: account.pullToken }
+      : undefined;
+  const [usePullSecret, setUsePullSecret] = useState(credentials !== undefined);
   const [secretName, setSecretName] = useState("docker-registry-secret");
   const [deploying, setDeploying] = useState(false);
-  const [copiedCmd, setCopiedCmd] = useState(false);
 
   useEffect(() => {
-    if (image && open) {
-      const cleanName = image.repoName.split("/").pop() || "app";
-      setWorkloadName(`${cleanName}-app`);
-      setPort(getDefaultPortForImage(image.repoName));
-      setSelectedTag("latest");
-      setCustomTag("");
-      setEnvVars([]);
-      setUsePullSecret(Boolean(dockerAccount?.isConnected));
+    if (!image) return;
+    let isCurrent = true;
+    apiClient
+      .getRegistryTags(image, account)
+      .then((res) => {
+        if (!isCurrent) return;
+        setTags(res.tags);
+        if (res.tags.length > 0 && !res.tags.some((t) => t.name === "latest")) setSelectedTag(res.tags[0].name);
+      })
+      .catch((err: unknown) => {
+        if (isCurrent) setTagsError(err instanceof Error ? err.message : "Could not list the tags");
+      })
+      .finally(() => {
+        if (isCurrent) setLoadingTags(false);
+      });
+    return () => {
+      isCurrent = false;
+    };
+  }, [image, account]);
 
-      setLoadingTags(true);
-      apiClient
-        .getRegistryTags(image.repoName)
-        .then((res) => {
-          setTags(res.tags);
-          if (res.tags.length > 0 && !res.tags.some((t) => t.name === "latest")) {
-            setSelectedTag(res.tags[0].name);
-          }
-        })
-        .catch(() => {
-          setTags([]);
-        })
-        .finally(() => {
-          setLoadingTags(false);
-        });
-    }
-  }, [image, open, dockerAccount]);
+  const imageName = image || typedImage.trim();
+  const tag = customTag.trim() || (image ? selectedTag : "latest");
+  const registry = usePullSecret ? credentials?.server : undefined;
+  const reference = imageName ? toImageReference(imageName, tag, registry) : "";
+  const isNameValid = isDnsLabel(name);
+  const env = envVars.map((e) => ({ name: e.name.trim(), value: e.value })).filter((e) => e.name);
 
-  if (!image) return null;
-
-  const effectiveTag = customTag.trim() || selectedTag;
-  const fullImageString = `${image.repoName}:${effectiveTag}`;
-
-  const cliDeployCmd =
+  const portFlag = port ? ` --port=${port}` : "";
+  const deployCommand =
     workloadType === "deployment"
-      ? `kubectl create deployment ${workloadName} --image=${fullImageString} --replicas=${replicas} -n ${targetNamespace}`
-      : `kubectl run ${workloadName} --image=${fullImageString} -n ${targetNamespace}`;
+      ? `kubectl create deployment ${name} --image=${reference} --replicas=${replicas || 1}${portFlag} -n ${namespace}`
+      : `kubectl run ${name} --image=${reference}${portFlag} -n ${namespace}`;
+  const envCommand =
+    env.length > 0
+      ? `kubectl set env ${workloadType}/${name} ${env.map((e) => `${e.name}='${e.value.replaceAll("'", "'\\''")}'`).join(" ")} -n ${namespace}`
+      : null;
+  const commands = [
+    { label: "Create it with kubectl", command: deployCommand },
+    // The environment of a pod cannot be changed once it exists.
+    ...(envCommand && workloadType === "deployment" ? [{ label: "Set its environment", command: envCommand }] : []),
+    { label: "Pull it with Docker", command: `docker pull ${reference}` },
+  ];
 
-  const dockerPullCmd = `docker pull ${fullImageString}`;
+  const updateEnv = (id: number, change: Partial<EnvVar>) =>
+    setEnvVars((vars) => vars.map((v) => (v.id === id ? { ...v, ...change } : v)));
 
-  const handleAddEnv = () => {
-    setEnvVars([...envVars, { name: "", value: "" }]);
-  };
-
-  const handleRemoveEnv = (index: number) => {
-    setEnvVars(envVars.filter((_, i) => i !== index));
-  };
-
-  const handleEnvChange = (index: number, field: "name" | "value", value: string) => {
-    const updated = [...envVars];
-    updated[index][field] = value;
-    setEnvVars(updated);
-  };
-
-  const handleCopyCli = (cmd: string) => {
-    navigator.clipboard.writeText(cmd);
-    setCopiedCmd(true);
-    toast.success("Command copied to clipboard");
-    setTimeout(() => setCopiedCmd(false), 2000);
-  };
-
-  const handleDeploy = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!workloadName.trim()) {
-      toast.error("Please specify a workload name");
-      return;
-    }
-
+  const handleDeploy = async (event: FormEvent) => {
+    event.preventDefault();
     setDeploying(true);
     try {
-      const req: DeployImageRequest = {
-        image: image.repoName,
-        tag: effectiveTag,
-        name: workloadName.trim(),
-        namespace: targetNamespace,
+      const result = await apiClient.deployRegistryImage({
+        image: imageName,
+        tag,
+        name,
+        namespace,
         workloadType,
-        replicas: workloadType === "deployment" ? Number(replicas) || 1 : undefined,
+        replicas: workloadType === "deployment" ? Number(replicas) : undefined,
         port: port ? Number(port) : undefined,
-        env: envVars.filter((ev) => ev.name.trim().length > 0),
+        env,
         useImagePullSecret: usePullSecret,
-        secretName: usePullSecret ? secretName : undefined,
-      };
-
-      const res = await apiClient.deployRegistryImage(req);
-      if (res.success) {
-        toast.success(res.message);
-        onOpenChange(false);
-        if (onDeployed) onDeployed();
-      } else {
-        toast.error(res.message);
-      }
+        secretName: usePullSecret ? secretName.trim() : undefined,
+        registryCredentials: usePullSecret ? credentials : undefined,
+      });
+      toast.success(result.message);
+      onClose();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to deploy image");
+      toast.error(err instanceof Error ? err.message : "Could not deploy the image");
     } finally {
       setDeploying(false);
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
-        <DialogHeader>
-          <div className="flex items-center gap-2">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-blue-500/10 text-blue-600">
-              <Container className="h-5 w-5" />
+    <Tabs defaultValue="configure">
+      <TabsList className="w-full">
+        <TabsTrigger value="configure">Configure</TabsTrigger>
+        <TabsTrigger value="cli">Commands</TabsTrigger>
+      </TabsList>
+
+      <TabsContent value="configure">
+        <form onSubmit={handleDeploy} className="space-y-4 pt-2">
+          {!image && (
+            <div className="space-y-2">
+              <Label htmlFor="image-name">Image</Label>
+              <Input
+                id="image-name"
+                value={typedImage}
+                onChange={(e) => {
+                  // Follow the image name until the workload name is edited by hand.
+                  if (name === suggestName(typedImage)) setName(suggestName(e.target.value));
+                  setTypedImage(e.target.value);
+                }}
+                placeholder="ghcr.io/my-team/my-app"
+                required
+              />
             </div>
-            <div>
-              <DialogTitle className="flex items-center gap-2">
-                Deploy <span className="font-mono text-primary">{image.repoName}</span>
-                {image.isOfficial && (
-                  <Badge variant="outline" className="text-[10px] bg-blue-500/10 text-blue-600 border-blue-500/20">
-                    Official
-                  </Badge>
-                )}
-              </DialogTitle>
-              <DialogDescription className="line-clamp-1">{image.shortDescription}</DialogDescription>
+          )}
+
+          <div className="space-y-2">
+            <Label htmlFor="image-tag">Tag</Label>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {image && (
+                <Select value={selectedTag} onValueChange={setSelectedTag} disabled={loadingTags || tags.length === 0}>
+                  <SelectTrigger className="w-full" aria-label="Published tags">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {tags.length === 0 && <SelectItem value={selectedTag}>{selectedTag}</SelectItem>}
+                    {tags.map((t) => (
+                      <SelectItem key={t.name} value={t.name}>
+                        <span>{t.name}</span>
+                        {t.size > 0 && <span className="text-muted-foreground text-xs">{formatBytes(t.size)}</span>}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+              <Input
+                id="image-tag"
+                placeholder={image ? "Or type another tag" : "latest"}
+                value={customTag}
+                onChange={(e) => setCustomTag(e.target.value)}
+              />
+            </div>
+            {tagsError && <p className="text-destructive text-xs">{tagsError}. You can still type a tag.</p>}
+            {reference && (
+              <p className="text-muted-foreground text-xs">
+                Deploys <code className="text-foreground font-mono break-all">{reference}</code>
+              </p>
+            )}
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-2">
+              <Label>Workload</Label>
+              <div className="flex gap-2">
+                {(["deployment", "pod"] as const).map((type) => (
+                  <Button
+                    key={type}
+                    type="button"
+                    variant={workloadType === type ? "default" : "outline"}
+                    aria-pressed={workloadType === type}
+                    className="flex-1"
+                    onClick={() => setWorkloadType(type)}
+                  >
+                    {type === "deployment" ? <Boxes /> : <Container />}
+                    {type === "deployment" ? "Deployment" : "Single pod"}
+                  </Button>
+                ))}
+              </div>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="workload-name">Name</Label>
+              <Input
+                id="workload-name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                aria-invalid={name !== "" && !isNameValid}
+                aria-describedby="workload-name-help"
+                required
+              />
+              {name !== "" && !isNameValid && (
+                <p id="workload-name-help" className="text-destructive text-xs">
+                  Use lowercase letters, numbers and dashes, up to 63 characters
+                </p>
+              )}
             </div>
           </div>
-        </DialogHeader>
 
-        <Tabs defaultValue="configure" className="w-full">
-          <TabsList className="grid w-full grid-cols-2">
-            <TabsTrigger value="configure">Deployment Configuration</TabsTrigger>
-            <TabsTrigger value="cli">CLI & Manifest Helper</TabsTrigger>
-          </TabsList>
-
-          <TabsContent value="configure">
-            <form onSubmit={handleDeploy} className="space-y-4 py-2">
-              {/* Tag Picker */}
+          <div className="grid gap-4 sm:grid-cols-3">
+            <div className="space-y-2">
+              <Label htmlFor="deploy-namespace">Namespace</Label>
+              <Select value={namespace} onValueChange={setNamespace}>
+                <SelectTrigger id="deploy-namespace" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {(namespaces.length > 0 ? namespaces : ["default"]).map((ns) => (
+                    <SelectItem key={ns} value={ns}>
+                      {ns}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            {workloadType === "deployment" && (
               <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <Label className="text-xs font-semibold">Image Tag</Label>
-                  <span className="text-[11px] text-muted-foreground">
-                    Target: <code className="font-mono text-primary font-bold">{fullImageString}</code>
-                  </span>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <Select value={selectedTag} onValueChange={setSelectedTag} disabled={loadingTags}>
-                    <SelectTrigger className="text-xs">
-                      <SelectValue placeholder={loadingTags ? "Loading tags..." : "Select tag"} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {loadingTags ? (
-                        <SelectItem value="loading" disabled>
-                          Fetching tags from Docker Hub...
-                        </SelectItem>
-                      ) : tags.length > 0 ? (
-                        tags.map((t) => (
-                          <SelectItem key={t.name} value={t.name} className="text-xs">
-                            <span className="font-mono">{t.name}</span>
-                            {t.size > 0 && (
-                              <span className="ml-2 text-muted-foreground text-[10px]">({formatBytes(t.size)})</span>
-                            )}
-                          </SelectItem>
-                        ))
-                      ) : (
-                        <SelectItem value="latest">latest</SelectItem>
-                      )}
-                    </SelectContent>
-                  </Select>
-
-                  <Input
-                    placeholder="Or type custom tag (e.g. 1.25-alpine)"
-                    value={customTag}
-                    onChange={(e) => setCustomTag(e.target.value)}
-                    className="text-xs font-mono"
-                  />
-                </div>
+                <Label htmlFor="replicas">Replicas</Label>
+                <Input
+                  id="replicas"
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={replicas}
+                  onChange={(e) => setReplicas(e.target.value)}
+                  required
+                />
               </div>
-
-              {/* Workload Type & Name */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <Label className="text-xs font-semibold">Workload Type</Label>
-                  <div className="flex gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant={workloadType === "deployment" ? "default" : "outline"}
-                      className="flex-1 text-xs gap-1.5"
-                      onClick={() => setWorkloadType("deployment")}
-                    >
-                      <Boxes className="h-3.5 w-3.5" /> Deployment
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant={workloadType === "pod" ? "default" : "outline"}
-                      className="flex-1 text-xs gap-1.5"
-                      onClick={() => setWorkloadType("pod")}
-                    >
-                      <Container className="h-3.5 w-3.5" /> Standalone Pod
-                    </Button>
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <Label htmlFor="workload-name" className="text-xs font-semibold">
-                    Workload Name
-                  </Label>
-                  <Input
-                    id="workload-name"
-                    value={workloadName}
-                    onChange={(e) => setWorkloadName(e.target.value)}
-                    placeholder="e.g. nginx-web"
-                    className="text-xs font-mono"
-                    required
-                  />
-                </div>
-              </div>
-
-              {/* Namespace & Replicas / Port */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div className="space-y-2">
-                  <Label className="text-xs font-semibold">Target Namespace</Label>
-                  <Select value={targetNamespace} onValueChange={setTargetNamespace}>
-                    <SelectTrigger className="text-xs">
-                      <SelectValue placeholder="Namespace" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {namespaces.map((ns) => (
-                        <SelectItem key={ns} value={ns} className="text-xs">
-                          {ns}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                {workloadType === "deployment" ? (
-                  <div className="space-y-2">
-                    <Label htmlFor="replicas" className="text-xs font-semibold">
-                      Replicas
-                    </Label>
-                    <Input
-                      id="replicas"
-                      type="number"
-                      min={1}
-                      max={20}
-                      value={replicas}
-                      onChange={(e) => setReplicas(Math.max(1, parseInt(e.target.value, 10) || 1))}
-                      className="text-xs"
-                    />
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    <Label className="text-xs font-semibold">Restart Policy</Label>
-                    <Input value="Always" disabled className="text-xs bg-muted text-muted-foreground" />
-                  </div>
-                )}
-
-                <div className="space-y-2">
-                  <Label htmlFor="container-port" className="text-xs font-semibold">
-                    Container Port
-                  </Label>
-                  <Input
-                    id="container-port"
-                    type="number"
-                    value={port}
-                    onChange={(e) => setPort(e.target.value)}
-                    placeholder="e.g. 80"
-                    className="text-xs"
-                  />
-                </div>
-              </div>
-
-              {/* Environment Variables */}
-              <div className="space-y-2 pt-1 border-t">
-                <div className="flex items-center justify-between">
-                  <Label className="text-xs font-semibold">Environment Variables</Label>
-                  <Button type="button" variant="ghost" size="sm" onClick={handleAddEnv} className="h-7 text-xs gap-1">
-                    <Plus className="h-3 w-3" /> Add Var
-                  </Button>
-                </div>
-                {envVars.length === 0 ? (
-                  <p className="text-[11px] text-muted-foreground italic">No environment variables specified.</p>
-                ) : (
-                  <div className="space-y-2">
-                    {envVars.map((ev, idx) => (
-                      <div key={idx} className="flex gap-2 items-center">
-                        <Input
-                          placeholder="KEY"
-                          value={ev.name}
-                          onChange={(e) => handleEnvChange(idx, "name", e.target.value)}
-                          className="text-xs font-mono flex-1"
-                        />
-                        <Input
-                          placeholder="VALUE"
-                          value={ev.value}
-                          onChange={(e) => handleEnvChange(idx, "value", e.target.value)}
-                          className="text-xs flex-1"
-                        />
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          onClick={() => handleRemoveEnv(idx)}
-                          className="h-8 w-8 text-destructive"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Image Pull Secret */}
-              <div className="rounded-lg border p-3 bg-muted/20 space-y-2">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <Label htmlFor="pull-secret-switch" className="text-xs font-semibold">
-                      Use Docker ImagePullSecret
-                    </Label>
-                    <p className="text-[11px] text-muted-foreground">
-                      Enable to pull private images using your connected Docker credentials.
-                    </p>
-                  </div>
-                  <Switch id="pull-secret-switch" checked={usePullSecret} onCheckedChange={setUsePullSecret} />
-                </div>
-                {usePullSecret && (
-                  <div className="pt-2">
-                    <Input
-                      value={secretName}
-                      onChange={(e) => setSecretName(e.target.value)}
-                      placeholder="Secret name (e.g. docker-registry-secret)"
-                      className="text-xs font-mono"
-                    />
-                  </div>
-                )}
-              </div>
-
-              <DialogFooter className="pt-2">
-                <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-                  Cancel
-                </Button>
-                <Button type="submit" disabled={deploying} className="gap-2">
-                  {deploying ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" /> Deploying to Cluster...
-                    </>
-                  ) : (
-                    <>
-                      <Rocket className="h-4 w-4" /> Deploy to Cluster
-                    </>
-                  )}
-                </Button>
-              </DialogFooter>
-            </form>
-          </TabsContent>
-
-          <TabsContent value="cli" className="space-y-4 py-2">
+            )}
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <Label className="text-xs font-semibold">Kubectl Deploy Command</Label>
+              <Label htmlFor="container-port">Container port</Label>
+              <Input
+                id="container-port"
+                type="number"
+                min={1}
+                max={65535}
+                value={port}
+                onChange={(e) => setPort(e.target.value)}
+                placeholder="None"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-2 border-t pt-3">
+            <div className="flex items-center justify-between">
+              <p className="text-sm font-medium">Environment variables</p>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setEnvVars((vars) => [...vars, { id: Date.now(), name: "", value: "" }])}
+              >
+                <Plus /> Add
+              </Button>
+            </div>
+            {envVars.map((v) => (
+              <div key={v.id} className="flex items-center gap-2">
+                <Input
+                  placeholder="NAME"
+                  aria-label="Variable name"
+                  value={v.name}
+                  onChange={(e) => updateEnv(v.id, { name: e.target.value })}
+                />
+                <Input
+                  placeholder="value"
+                  aria-label={`Value of ${v.name || "the variable"}`}
+                  value={v.value}
+                  onChange={(e) => updateEnv(v.id, { value: e.target.value })}
+                />
                 <Button
+                  type="button"
                   variant="ghost"
-                  size="sm"
-                  onClick={() => handleCopyCli(cliDeployCmd)}
-                  className="h-7 text-xs gap-1"
+                  size="icon"
+                  aria-label={`Remove ${v.name || "the variable"}`}
+                  onClick={() => setEnvVars((vars) => vars.filter((other) => other.id !== v.id))}
                 >
-                  {copiedCmd ? <Check className="h-3 w-3 text-green-500" /> : <Copy className="h-3 w-3" />} Copy
+                  <Trash2 />
                 </Button>
               </div>
-              <pre className="rounded-md bg-muted p-3 text-xs font-mono overflow-x-auto whitespace-pre-wrap select-all">
-                {cliDeployCmd}
-              </pre>
-            </div>
+            ))}
+          </div>
 
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <Label className="text-xs font-semibold">Docker Local Pull Command</Label>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => handleCopyCli(dockerPullCmd)}
-                  className="h-7 text-xs gap-1"
-                >
-                  <Copy className="h-3 w-3" /> Copy
-                </Button>
+          <div className="space-y-3 rounded-xl p-3 bg-foreground/5">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <Label htmlFor="pull-secret-switch">Image pull secret</Label>
+                <p className="text-muted-foreground text-xs">
+                  {credentials
+                    ? `Created from your account @${credentials.username}. Needed for private images only.`
+                    : "Uses a secret that already exists in the namespace. Needed for private images only."}
+                </p>
               </div>
-              <pre className="rounded-md bg-muted p-3 text-xs font-mono overflow-x-auto whitespace-pre-wrap select-all">
-                {dockerPullCmd}
-              </pre>
+              <Switch id="pull-secret-switch" checked={usePullSecret} onCheckedChange={setUsePullSecret} />
             </div>
+            {usePullSecret && (
+              <Input
+                value={secretName}
+                onChange={(e) => setSecretName(e.target.value)}
+                aria-label="Name of the pull secret"
+                required
+              />
+            )}
+          </div>
 
-            <div className="rounded-lg border border-dashed p-3 text-xs text-muted-foreground space-y-1">
-              <p className="font-semibold text-foreground">💡 Pro-tip:</p>
-              <p>
-                When you deploy using this dialog, our dashboard executes the native Kubernetes API call directly on
-                your local Docker Desktop cluster or configured cloud cluster!
-              </p>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={deploying || !imageName || !isNameValid}>
+              {deploying ? <Loader2 className="animate-spin" /> : <Rocket />}
+              Deploy
+            </Button>
+          </DialogFooter>
+        </form>
+      </TabsContent>
+
+      <TabsContent value="cli" className="space-y-4 pt-2">
+        {commands.map(({ label, command }) => (
+          <div key={label} className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <p className="text-sm font-medium">{label}</p>
+              <Button variant="ghost" size="sm" disabled={!reference} onClick={() => copyText(command)}>
+                <Copy /> Copy
+              </Button>
             </div>
-          </TabsContent>
-        </Tabs>
-      </DialogContent>
-    </Dialog>
+            <pre className="bg-foreground/5 rounded-xl p-3 font-mono text-xs break-all whitespace-pre-wrap">
+              {command}
+            </pre>
+          </div>
+        ))}
+        <p className="text-muted-foreground text-xs">
+          These commands do not include the image pull secret
+          {workloadType === "pod" && env.length > 0 ? " or the environment variables" : ""}.
+        </p>
+      </TabsContent>
+    </Tabs>
   );
 }

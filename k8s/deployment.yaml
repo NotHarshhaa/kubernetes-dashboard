@@ -23,13 +23,24 @@ spec:
         runAsUser: 1001
         runAsGroup: 1001
         fsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: kubernetes-dashboard
           image: kubernetes-dashboard:latest
           imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ "ALL" ]
           ports:
             - containerPort: 3000
               name: http
+          envFrom:
+            - configMapRef:
+                name: kubernetes-dashboard-config
+                optional: true
           env:
             - name: NODE_ENV
               value: "production"
@@ -37,6 +48,12 @@ spec:
               value: "3000"
             - name: HOSTNAME
               value: "0.0.0.0"
+          volumeMounts:
+            # Next.js writes its response cache here; the rest of the filesystem is read-only.
+            - name: next-cache
+              mountPath: /app/.next/cache
+            - name: tmp
+              mountPath: /tmp
           resources:
             requests:
               memory: "128Mi"
@@ -46,7 +63,7 @@ spec:
               cpu: "500m"
           livenessProbe:
             httpGet:
-              path: /api/cluster
+              path: /api/health
               port: 3000
             initialDelaySeconds: 15
             periodSeconds: 10
@@ -54,12 +71,17 @@ spec:
             failureThreshold: 3
           readinessProbe:
             httpGet:
-              path: /api/cluster
+              path: /api/health
               port: 3000
             initialDelaySeconds: 5
             periodSeconds: 5
             timeoutSeconds: 3
             failureThreshold: 2
+      volumes:
+        - name: next-cache
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service

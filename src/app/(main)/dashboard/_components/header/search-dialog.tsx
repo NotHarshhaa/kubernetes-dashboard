@@ -16,57 +16,23 @@ import {
   CommandList,
   CommandSeparator,
 } from "@/components/ui/command";
-import type { NavMainItem } from "@/navigation/sidebar/sidebar-items";
-import { sidebarItems } from "@/navigation/sidebar/sidebar-items";
+import { type NavItem, sidebarItems } from "@/navigation/sidebar/sidebar-items";
 
-type SearchItem = {
-  id: string;
+interface SearchItem extends NavItem {
   group: string;
-  label: string;
-  url: string;
-  icon?: NavMainItem["icon"];
-  disabled?: boolean;
-  newTab?: boolean;
-};
-
-const sidebarGroupLabels = new Set(sidebarItems.flatMap((group) => (group.label ? [group.label] : [])));
-
-function getSubItemGroup(groupLabel: string | undefined, itemTitle: string) {
-  return sidebarGroupLabels.has(itemTitle) ? (groupLabel ?? "Other") : itemTitle;
 }
 
 const searchItems: SearchItem[] = sidebarItems.flatMap((group) =>
-  group.items.flatMap((item) => {
-    if (item.subItems) {
-      return item.subItems.map((sub) => ({
-        id: sub.id,
-        group: getSubItemGroup(group.label, item.title),
-        label: sub.title,
-        url: sub.url,
-        icon: item.icon,
-        disabled: sub.disabled,
-        newTab: sub.newTab,
-      }));
-    }
-    return [
-      {
-        id: item.id,
-        group: group.label ?? "Other",
-        label: item.title,
-        url: item.url,
-        icon: item.icon,
-        disabled: item.disabled,
-        newTab: item.newTab,
-      },
-    ];
-  }),
+  group.items.map((item) => ({ ...item, group: group.label })),
 );
 
-function getAvailableItems(items: SearchItem[]) {
-  return items.filter((item) => !item.disabled && !item.url.includes("coming-soon"));
+// Matches whole typed words. The default fuzzy filter also matches scattered letters, so "topo" found GitOps first.
+function matchScreen(value: string, search: string) {
+  const name = value.toLowerCase();
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.every((word) => name.includes(word))) return 0;
+  return name.startsWith(words[0] ?? "") ? 1 : 0.5;
 }
-
-const recommendations = getAvailableItems(searchItems);
 
 function groupBy(items: SearchItem[]) {
   const groups = [...new Set(items.map((item) => item.group))];
@@ -98,13 +64,8 @@ export function SearchDialog() {
   };
 
   const handleSelect = (item: SearchItem) => {
-    if (item.disabled) return;
     handleOpenChange(false);
-    if (item.newTab) {
-      window.open(item.url, "_blank", "noopener,noreferrer");
-    } else {
-      router.push(item.url);
-    }
+    router.push(item.url);
   };
 
   const renderGroups = (items: SearchItem[]) =>
@@ -114,14 +75,13 @@ export function SearchDialog() {
         <CommandGroup heading={group}>
           {groupItems.map((item) => (
             <CommandItem
-              disabled={item.disabled}
               key={`${group}-${item.id}`}
-              value={`${item.group} ${item.label}`}
+              value={`${item.title} ${item.group}`}
               onSelect={() => handleSelect(item)}
             >
               <span className="flex min-w-0 items-center gap-2">
-                {item.icon && <item.icon />}
-                <span className="truncate">{item.label}</span>
+                <item.icon />
+                <span className="truncate">{item.title}</span>
               </span>
             </CommandItem>
           ))}
@@ -133,21 +93,21 @@ export function SearchDialog() {
     <>
       <Button
         onClick={() => handleOpenChange(true)}
-        variant="link"
-        className="text-muted-foreground px-0! font-normal hover:no-underline"
+        variant="outline"
+        className="bg-card text-muted-foreground h-9 justify-start border-transparent px-3 font-normal 2xl:w-52"
       >
         <Search data-icon="inline-start" />
-        Search
-        <kbd className="bg-muted inline-flex h-5 items-center gap-1 rounded border px-1.5 text-[10px] font-medium select-none">
-          <span className="text-xs">⌘</span>J
+        <span className="max-2xl:sr-only">Go to a screen</span>
+        <kbd className="bg-muted ml-auto hidden 2xl:inline-flex h-5 items-center gap-1 rounded border px-1.5 text-[10px] font-medium select-none">
+          Ctrl J
         </kbd>
       </Button>
       <CommandDialog open={open} onOpenChange={handleOpenChange}>
-        <Command>
-          <CommandInput placeholder="Search cluster resources and screens…" value={query} onValueChange={setQuery} />
+        <Command filter={matchScreen}>
+          <CommandInput placeholder="Go to a screen…" value={query} onValueChange={setQuery} />
           <CommandList>
             <CommandEmpty>No results found.</CommandEmpty>
-            {query ? renderGroups(searchItems) : renderGroups(recommendations)}
+            {renderGroups(searchItems)}
           </CommandList>
         </Command>
       </CommandDialog>

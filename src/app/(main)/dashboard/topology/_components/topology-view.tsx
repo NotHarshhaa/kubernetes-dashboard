@@ -1,194 +1,168 @@
 "use client";
 
-import { Container, Database, GitFork, Globe, Network, RefreshCw, Search, Server } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { toast } from "sonner";
-
+import { Container, Database, Globe, Network, RefreshCw, Search, Server } from "lucide-react";
+import { useState } from "react";
+import { LoadError } from "@/app/(main)/dashboard/_components/load-error";
+import { PageHeader } from "@/app/(main)/dashboard/_components/page-header";
 import { useNamespaces } from "@/app/(main)/dashboard/_components/use-namespaces";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { apiClient, type Deployment, type Ingress, type Node, type Pod, type Service } from "@/lib/api-client";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useClusterData } from "@/hooks/use-cluster-data";
+import { apiClient } from "@/lib/api-client";
 
-type TopologyKind = "Ingress" | "Service" | "Deployment" | "Pod" | "Node";
-type TopologyStatus = "healthy" | "warning" | "error";
-
-interface TopologyNode {
-  id: string;
-  kind: TopologyKind;
-  name: string;
-  namespace: string;
-  status: TopologyStatus;
-  detail: string;
-  targetIds: string[];
-}
+import {
+  buildTopology,
+  findConnected,
+  type TopologyKind,
+  type TopologyNode,
+  type TopologyStatus,
+} from "./build-topology";
 
 const kindIcon: Record<TopologyKind, React.ElementType> = {
   Ingress: Globe,
   Service: Network,
-  Deployment: Database,
+  Workload: Database,
   Pod: Container,
   Node: Server,
 };
 
 const statusClass: Record<TopologyStatus, string> = {
-  healthy: "border-emerald-500/50 bg-emerald-500/5",
-  warning: "border-amber-500/50 bg-amber-500/5",
-  error: "border-rose-500/50 bg-rose-500/5",
+  healthy: "border-transparent bg-surface",
+  warning: "border-muted-foreground/60 border-dashed bg-surface",
+  error: "border-highlight bg-highlight/20",
 };
 
 const statusDot: Record<TopologyStatus, string> = {
-  healthy: "bg-emerald-500",
-  warning: "bg-amber-500",
-  error: "bg-rose-500",
+  healthy: "bg-foreground",
+  warning: "bg-muted-foreground",
+  error: "bg-highlight",
 };
 
 const LAYERS: { kind: TopologyKind; label: string }[] = [
   { kind: "Ingress", label: "Ingress" },
   { kind: "Service", label: "Services" },
-  { kind: "Deployment", label: "Workloads" },
+  { kind: "Workload", label: "Workloads" },
   { kind: "Pod", label: "Pods" },
   { kind: "Node", label: "Nodes" },
 ];
 
 export function TopologyView() {
   const namespaces = useNamespaces();
-  const [nodes, setNodes] = useState<TopologyNode[]>([]);
-  const [selectedNode, setSelectedNode] = useState<TopologyNode | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedNamespace, setSelectedNamespace] = useState("all");
 
-  const fetchTopologyData = useCallback(async () => {
-    try {
-      setIsRefreshing(true);
-      const ns = selectedNamespace === "all" ? undefined : selectedNamespace;
-      const [ingresses, services, deployments, pods, clusterNodes] = await Promise.all([
-        apiClient.getIngresses(ns),
-        apiClient.getServices(ns),
-        apiClient.getDeployments(ns),
-        apiClient.getPods(ns),
+  const { data, error, loading, refreshing, refresh } = useClusterData(
+    async () => {
+      const [ingresses, services, workloads, nodes] = await Promise.all([
+        apiClient.getIngresses(selectedNamespace),
+        apiClient.getServices(selectedNamespace),
+        apiClient.getWorkloads(selectedNamespace),
         apiClient.getNodes(),
       ]);
-
-      const topologyNodes = buildTopology(ingresses, services, deployments, pods, clusterNodes);
-      setNodes(topologyNodes);
-      setSelectedNode((prev) =>
-        prev && topologyNodes.some((n) => n.id === prev.id) ? prev : (topologyNodes[0] ?? null),
-      );
-    } catch (err) {
-      toast.error(`Failed to build topology: ${err instanceof Error ? err.message : "Error"}`);
-    } finally {
-      setLoading(false);
-      setIsRefreshing(false);
-    }
-  }, [selectedNamespace]);
-
-  useEffect(() => {
-    void fetchTopologyData();
-  }, [fetchTopologyData]);
-
-  const matches = useCallback(
-    (node: TopologyNode) => !searchTerm || node.name.toLowerCase().includes(searchTerm.toLowerCase()),
-    [searchTerm],
+      return buildTopology({ ingresses, services, nodes, ...workloads });
+    },
+    { key: selectedNamespace },
   );
 
-  const connections = useMemo(() => {
-    if (!selectedNode) return { incoming: [], outgoing: [] };
-    return {
-      incoming: nodes.filter((n) => n.targetIds.includes(selectedNode.id)),
-      outgoing: selectedNode.targetIds
-        .map((id) => nodes.find((n) => n.id === id))
-        .filter((n): n is TopologyNode => !!n),
-    };
-  }, [selectedNode, nodes]);
+  const nodes = data ?? [];
+  const selectedNode = nodes.find((node) => node.id === selectedId);
+  const connected = selectedNode && findConnected(nodes, selectedNode.id);
+  const matches = (node: TopologyNode) => node.name.toLowerCase().includes(searchTerm.trim().toLowerCase());
 
   return (
     <div className="flex flex-col gap-4">
       {/* Header */}
-      <div className="from-card via-card/90 to-muted/30 flex flex-col justify-between gap-4 rounded-2xl border bg-gradient-to-r p-5 shadow-xs md:flex-row md:items-center">
-        <div className="flex items-center gap-3">
-          <div className="border-primary/20 bg-primary/10 text-primary flex size-10 items-center justify-center rounded-xl border">
-            <GitFork className="size-5" />
-          </div>
-          <div>
-            <h1 className="text-xl font-bold tracking-tight">Architecture Topology Map</h1>
-            <p className="text-muted-foreground mt-0.5 text-xs">
-              Live dependency graph from ingress gateways down to compute nodes
-            </p>
-          </div>
+      <PageHeader title="Topology" description="Select a resource to see what it depends on and what depends on it">
+        <div className="relative">
+          <Search className="text-muted-foreground absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2" />
+          <Input
+            placeholder="Filter resources..."
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            className="h-8 w-52 pl-8 text-xs"
+          />
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
-            <Search className="text-muted-foreground absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2" />
-            <Input
-              placeholder="Filter resources..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="h-8 w-52 pl-8 text-xs"
-            />
-          </div>
-          <Select value={selectedNamespace} onValueChange={setSelectedNamespace}>
-            <SelectTrigger size="sm" className="w-44">
-              <span className="text-muted-foreground">Namespace:</span>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent align="start">
-              <SelectItem value="all">All namespaces</SelectItem>
-              {namespaces.map((ns) => (
-                <SelectItem key={ns} value={ns} className="font-mono text-xs">
-                  {ns}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Button variant="outline" size="sm" onClick={fetchTopologyData} disabled={isRefreshing}>
-            <RefreshCw className={`size-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
-          </Button>
-        </div>
-      </div>
+        <Select value={selectedNamespace} onValueChange={setSelectedNamespace}>
+          <SelectTrigger size="sm" className="w-60">
+            <span className="text-muted-foreground">Namespace:</span>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent align="start">
+            <SelectItem value="all">All namespaces</SelectItem>
+            {namespaces.map((ns) => (
+              <SelectItem key={ns} value={ns} className="text-xs">
+                {ns}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Button variant="outline" size="sm" onClick={refresh} disabled={refreshing}>
+          <RefreshCw className={refreshing ? "animate-spin" : ""} />
+          Refresh
+        </Button>
+      </PageHeader>
+
+      <LoadError error={error} onRetry={refresh} retrying={refreshing} />
 
       {/* Layer columns */}
       <div className="grid grid-cols-1 gap-3 md:grid-cols-3 xl:grid-cols-5">
         {LAYERS.map((layer) => {
-          const layerNodes = nodes.filter((n) => n.kind === layer.kind && matches(n));
+          const layerNodes = nodes
+            .filter((n) => n.kind === layer.kind && matches(n))
+            // Bring the connected resources of a selection to the top.
+            .sort((a, b) => Number(connected?.has(b.id) ?? 0) - Number(connected?.has(a.id) ?? 0));
           const Icon = kindIcon[layer.kind];
           return (
-            <Card key={layer.kind} className="min-h-48">
+            <Card key={layer.kind} className="min-h-48 min-w-0">
               <CardHeader className="pb-2">
-                <CardTitle className="flex items-center gap-1.5 text-xs font-semibold tracking-wider uppercase">
+                <CardTitle className="flex items-center gap-1.5 text-xs font-semibold">
                   <Icon className="text-primary size-3.5" />
                   {layer.label}
-                  <Badge variant="outline" className="ml-auto font-mono text-[10px]">
+                  <Badge variant="outline" className="ml-auto text-[10px]">
                     {layerNodes.length}
                   </Badge>
                 </CardTitle>
               </CardHeader>
-              <CardContent className="flex max-h-96 flex-col gap-2 overflow-y-auto">
+              <CardContent className="flex max-h-96 flex-col gap-2 overflow-y-auto py-1">
                 {loading ? (
-                  <div className="text-muted-foreground py-6 text-center text-[11px]">Building graph...</div>
+                  Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-11 shrink-0" />)
                 ) : layerNodes.length === 0 ? (
-                  <div className="text-muted-foreground py-6 text-center text-[11px]">No resources</div>
+                  <div className="text-muted-foreground py-6 text-center text-[11px]">
+                    {error ? "Could not be loaded" : "No resources"}
+                  </div>
                 ) : (
                   layerNodes.map((node) => (
                     <button
                       key={node.id}
                       type="button"
-                      onClick={() => setSelectedNode(node)}
-                      className={`flex items-start gap-2 rounded-lg border p-2 text-left transition-all hover:shadow-xs ${statusClass[node.status]} ${
-                        selectedNode?.id === node.id ? "ring-primary/50 ring-2" : ""
+                      aria-pressed={selectedId === node.id}
+                      onClick={() => setSelectedId(selectedId === node.id ? null : node.id)}
+                      className={`focus-visible:ring-ring/50 flex items-start gap-2 rounded-xl border px-3 py-2 text-left transition-opacity outline-none focus-visible:ring-3 ${statusClass[node.status]} ${
+                        selectedId === node.id
+                          ? "ring-primary/50 ring-2"
+                          : connected && !connected.has(node.id)
+                            ? "opacity-35"
+                            : ""
                       }`}
                     >
-                      <span className={`mt-1 size-1.5 shrink-0 rounded-full ${statusDot[node.status]}`} />
+                      <span
+                        className={`mt-1 size-1.5 shrink-0 rounded-full ${statusDot[node.status]}`}
+                        title={node.status}
+                      />
                       <span className="min-w-0 flex-1">
-                        <span className="text-foreground block truncate font-mono text-[11px] font-semibold">
+                        <span className="text-foreground block truncate text-[11px] font-semibold" title={node.name}>
                           {node.name}
                         </span>
                         {node.kind !== "Node" && (
-                          <span className="text-muted-foreground block truncate text-[10px]">{node.namespace}</span>
+                          <span className="text-muted-foreground block truncate text-[10px]">
+                            {node.kind === "Workload" && `${node.resourceKind} • `}
+                            {node.namespace}
+                          </span>
                         )}
                       </span>
                     </button>
@@ -200,174 +174,73 @@ export function TopologyView() {
         })}
       </div>
 
-      {/* Selected node details */}
-      {selectedNode && (
-        <Card>
-          <CardHeader>
-            <div className="flex items-center gap-2.5">
-              {(() => {
-                const Icon = kindIcon[selectedNode.kind];
-                return (
-                  <div className="border-primary/20 bg-primary/10 text-primary flex size-9 items-center justify-center rounded-lg border">
-                    <Icon className="size-4" />
-                  </div>
-                );
-              })()}
-              <div>
-                <CardTitle className="font-mono text-sm">{selectedNode.name}</CardTitle>
-                <CardDescription className="text-xs">
-                  {selectedNode.kind} {selectedNode.kind !== "Node" && `• ${selectedNode.namespace}`}
-                </CardDescription>
-              </div>
-              <Badge
-                variant="outline"
-                className={`ml-auto gap-1 text-[10px] capitalize ${statusClass[selectedNode.status]}`}
-              >
-                <span className={`size-1.5 rounded-full ${statusDot[selectedNode.status]}`} />
-                {selectedNode.status}
-              </Badge>
-            </div>
-          </CardHeader>
-          <CardContent className="grid gap-4 text-xs md:grid-cols-3">
-            <div className="bg-muted/20 rounded-lg border p-3">
-              <span className="text-muted-foreground mb-1 block text-[10px] font-semibold tracking-wider uppercase">
-                Details
-              </span>
-              <p className="text-foreground/90 leading-snug">{selectedNode.detail}</p>
-            </div>
-            <div className="bg-muted/20 rounded-lg border p-3">
-              <span className="text-muted-foreground mb-1.5 block text-[10px] font-semibold tracking-wider uppercase">
-                Traffic From ({connections.incoming.length})
-              </span>
-              <div className="flex flex-col gap-1">
-                {connections.incoming.length === 0 ? (
-                  <span className="text-muted-foreground text-[11px]">No upstream connections</span>
-                ) : (
-                  connections.incoming.map((n) => (
-                    <span key={n.id} className="flex items-center gap-1.5 font-mono text-[11px]">
-                      <span className={`size-1.5 rounded-full ${statusDot[n.status]}`} />
-                      {n.kind}/{n.name}
-                    </span>
-                  ))
-                )}
-              </div>
-            </div>
-            <div className="bg-muted/20 rounded-lg border p-3">
-              <span className="text-muted-foreground mb-1.5 block text-[10px] font-semibold tracking-wider uppercase">
-                Routes To ({connections.outgoing.length})
-              </span>
-              <div className="flex flex-col gap-1">
-                {connections.outgoing.length === 0 ? (
-                  <span className="text-muted-foreground text-[11px]">No downstream connections</span>
-                ) : (
-                  connections.outgoing.map((n) => (
-                    <button
-                      key={n.id}
-                      type="button"
-                      onClick={() => setSelectedNode(n)}
-                      className="hover:text-primary flex items-center gap-1.5 text-left font-mono text-[11px] transition-colors"
-                    >
-                      <span className={`size-1.5 rounded-full ${statusDot[n.status]}`} />
-                      {n.kind}/{n.name}
-                    </button>
-                  ))
-                )}
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-      )}
+      {selectedNode && <TopologyDetails node={selectedNode} nodes={nodes} onSelect={setSelectedId} />}
     </div>
   );
 }
 
-function buildTopology(
-  ingresses: Ingress[],
-  services: Service[],
-  deployments: Deployment[],
-  pods: Pod[],
-  clusterNodes: Node[],
-): TopologyNode[] {
-  const topologyNodes: TopologyNode[] = [];
+interface TopologyDetailsProps {
+  node: TopologyNode;
+  nodes: TopologyNode[];
+  onSelect: (id: string) => void;
+}
 
-  // 1. Ingresses
-  ingresses.forEach((ing) => {
-    const targetServices = ing.paths.map((p) => `svc-${ing.namespace}-${p.backend}`);
-    topologyNodes.push({
-      id: `ing-${ing.namespace}-${ing.name}`,
-      kind: "Ingress",
-      name: ing.name,
-      namespace: ing.namespace,
-      status: "healthy",
-      detail: `Hosts: ${ing.hosts.join(", ")}`,
-      targetIds: targetServices,
-    });
-  });
+function TopologyDetails({ node, nodes, onSelect }: TopologyDetailsProps) {
+  const Icon = kindIcon[node.kind];
+  const links = [
+    { label: "Used by", items: nodes.filter((n) => n.targetIds.includes(node.id)) },
+    { label: "Depends on", items: nodes.filter((n) => node.targetIds.includes(n.id)) },
+  ];
 
-  // 2. Services
-  services.forEach((svc) => {
-    const targetDeps = deployments
-      .filter((d) => d.namespace === svc.namespace && (d.name === svc.name || svc.name.startsWith(d.name)))
-      .map((d) => `dep-${d.namespace}-${d.name}`);
-
-    topologyNodes.push({
-      id: `svc-${svc.namespace}-${svc.name}`,
-      kind: "Service",
-      name: svc.name,
-      namespace: svc.namespace,
-      status: "healthy",
-      detail: `Type: ${svc.type} • Ports: ${svc.ports}`,
-      targetIds: targetDeps,
-    });
-  });
-
-  // 3. Deployments
-  deployments.forEach((dep) => {
-    const targetPods = pods
-      .filter((p) => p.namespace === dep.namespace && p.name.startsWith(dep.name))
-      .map((p) => `pod-${p.namespace}-${p.name}`);
-
-    const isHealthy = dep.readyReplicas === dep.replicas;
-
-    topologyNodes.push({
-      id: `dep-${dep.namespace}-${dep.name}`,
-      kind: "Deployment",
-      name: dep.name,
-      namespace: dep.namespace,
-      status: isHealthy ? "healthy" : "warning",
-      detail: `Replicas: ${dep.readyReplicas}/${dep.replicas} • Image: ${dep.images[0] ?? "-"}`,
-      targetIds: targetPods,
-    });
-  });
-
-  // 4. Pods
-  pods.forEach((pod) => {
-    const targetNode = clusterNodes.find((n) => n.name === pod.node);
-    const targetIds = targetNode ? [`node-${targetNode.name}`] : [];
-
-    topologyNodes.push({
-      id: `pod-${pod.namespace}-${pod.name}`,
-      kind: "Pod",
-      name: pod.name,
-      namespace: pod.namespace,
-      status: pod.status === "Running" ? "healthy" : "error",
-      detail: `Status: ${pod.status} • Node: ${pod.node} • IP: ${pod.ip}`,
-      targetIds,
-    });
-  });
-
-  // 5. Nodes
-  clusterNodes.forEach((node) => {
-    topologyNodes.push({
-      id: `node-${node.name}`,
-      kind: "Node",
-      name: node.name,
-      namespace: "infrastructure",
-      status: node.status === "Ready" ? "healthy" : "error",
-      detail: `CPU: ${node.cpuCapacity}c • Memory: ${node.memoryCapacity} • OS: ${node.osImage}`,
-      targetIds: [],
-    });
-  });
-
-  return topologyNodes;
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex items-center gap-2.5">
+          <div className="rounded-full text-primary flex size-9 shrink-0 items-center justify-center bg-foreground/8">
+            <Icon className="size-4" />
+          </div>
+          <div className="min-w-0">
+            <CardTitle className="text-sm break-all">{node.name}</CardTitle>
+            <CardDescription className="text-xs">
+              {node.resourceKind}
+              {node.namespace && ` • ${node.namespace}`}
+            </CardDescription>
+          </div>
+          <Badge variant="outline" className={`ml-auto gap-1 text-[10px] capitalize ${statusClass[node.status]}`}>
+            <span className={`size-1.5 rounded-full ${statusDot[node.status]}`} />
+            {node.status}
+          </Badge>
+        </div>
+      </CardHeader>
+      <CardContent className="grid gap-4 text-xs md:grid-cols-3">
+        <div className="bg-surface rounded-xl p-3">
+          <h3 className="text-muted-foreground mb-1 text-[11px] font-medium">Details</h3>
+          <p className="leading-snug break-words">{node.detail}</p>
+        </div>
+        {links.map(({ label, items }) => (
+          <div key={label} className="bg-surface min-w-0 rounded-xl p-3">
+            <h3 className="text-muted-foreground mb-1.5 text-[11px] font-medium">
+              {label} ({items.length})
+            </h3>
+            <div className="flex max-h-48 flex-col gap-1 overflow-y-auto">
+              {items.length === 0 && <span className="text-muted-foreground text-[11px]">Nothing</span>}
+              {items.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onSelect(item.id)}
+                  className="hover:text-primary focus-visible:ring-ring/50 flex min-w-0 items-center gap-1.5 rounded text-left text-[11px] transition-colors outline-none focus-visible:ring-3"
+                >
+                  <span className={`size-1.5 shrink-0 rounded-full ${statusDot[item.status]}`} />
+                  <span className="truncate">
+                    {item.resourceKind}/{item.name}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  );
 }

@@ -1,72 +1,43 @@
 import { type NextRequest, NextResponse } from "next/server";
 
-import { type GitOpsData, type GitOpsEngine, getGitOpsData, INITIAL_GITOPS_APPS } from "@/lib/gitops";
+import { buildGitOpsData, type GitOpsEngine } from "@/lib/gitops";
+import { readGitOps, syncApp, toggleSuspend } from "@/lib/gitops-controllers";
+import { errorResponse, getLiveConfig, RequestError } from "@/lib/k8s-client";
+import { k8sStore } from "@/lib/k8s-store";
 
-interface GitOpsActionBody {
-  action: "sync" | "toggle-suspend";
-  appId: string;
-}
-
-export async function GET(req: NextRequest) {
+export async function GET(request: NextRequest) {
+  const param = request.nextUrl.searchParams.get("engine");
+  const engine: GitOpsEngine = param === "argocd" || param === "flux" ? param : "all";
   try {
-    const { searchParams } = new URL(req.url);
-    const engine = (searchParams.get("engine") || "all") as GitOpsEngine;
-    const data: GitOpsData = getGitOpsData(engine);
-
-    return NextResponse.json<GitOpsData>(data);
-  } catch (err) {
-    console.error("GitOps API GET error:", err);
-    return NextResponse.json(
-      { error: "Failed to retrieve GitOps data", details: err instanceof Error ? err.message : "Unknown error" },
-      { status: 500 },
-    );
+    const kc = getLiveConfig(request);
+    if (!kc) {
+      const engines = { argocd: true, flux: true };
+      return NextResponse.json(buildGitOpsData(k8sStore.getGitOpsApps(), k8sStore.getGitOpsHistory(), engines, engine));
+    }
+    const { apps, history, engines } = await readGitOps(kc);
+    return NextResponse.json(buildGitOpsData(apps, history, engines, engine));
+  } catch (error) {
+    return errorResponse(error);
   }
 }
 
-export async function POST(req: NextRequest) {
+export async function POST(request: NextRequest) {
   try {
-    const body = (await req.json()) as GitOpsActionBody;
-    const { action, appId } = body;
+    const { action, appId } = (await request.json().catch(() => ({}))) as { action?: string; appId?: string };
+    if (!appId) throw new RequestError("appId is required");
+    if (action !== "sync" && action !== "toggle-suspend") throw new RequestError("Unknown GitOps action");
 
-    if (!appId) {
-      return NextResponse.json({ error: "appId is required" }, { status: 400 });
+    const kc = getLiveConfig(request);
+    if (kc) {
+      const message = action === "sync" ? await syncApp(kc, appId) : await toggleSuspend(kc, appId);
+      return NextResponse.json({ success: true, message });
     }
-
-    const app = INITIAL_GITOPS_APPS.find((a) => a.id === appId);
-    if (!app) {
-      return NextResponse.json({ error: `Application '${appId}' not found` }, { status: 404 });
-    }
-
-    if (action === "sync") {
-      app.syncStatus = "Synced";
-      app.healthStatus = "Healthy";
-      app.lastSyncedAt = "Just now";
-      app.drifts = [];
-
-      return NextResponse.json({
-        success: true,
-        message: `${app.engine === "argocd" ? "ArgoCD Application" : "Flux Kustomization"} '${app.name}' synchronized successfully with revision '${app.targetRevision}'.`,
-        app,
-      });
-    }
-
-    if (action === "toggle-suspend") {
-      app.syncPolicy = app.syncPolicy === "Suspended" ? "Automated (Prune + SelfHeal)" : "Suspended";
-      app.healthStatus = app.syncPolicy === "Suspended" ? "Suspended" : "Healthy";
-
-      return NextResponse.json({
-        success: true,
-        message: `Reconciliation for '${app.name}' is now ${app.syncPolicy === "Suspended" ? "SUSPENDED" : "RESUMED"}.`,
-        app,
-      });
-    }
-
-    return NextResponse.json({ error: "Invalid action" }, { status: 400 });
-  } catch (err) {
-    console.error("GitOps API POST error:", err);
-    return NextResponse.json(
-      { error: "Failed to process GitOps action", details: err instanceof Error ? err.message : "Unknown error" },
-      { status: 500 },
-    );
+    const app = action === "sync" ? k8sStore.syncGitOpsApp(appId) : k8sStore.toggleGitOpsSuspend(appId);
+    if (!app) throw new RequestError("GitOps application not found", 404);
+    const suspended = app.syncPolicy === "Suspended";
+    const message = action === "sync" ? `${app.name} synced` : `${app.name} ${suspended ? "suspended" : "resumed"}`;
+    return NextResponse.json({ success: true, message });
+  } catch (error) {
+    return errorResponse(error);
   }
 }

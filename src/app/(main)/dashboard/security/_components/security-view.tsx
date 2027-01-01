@@ -1,30 +1,34 @@
 "use client";
 
 import { FileCode2, Network, RefreshCw, Search, ShieldCheck, ShieldQuestion, UserCheck, Wrench } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
-import { toast } from "sonner";
-
-import { YamlViewerDialog } from "@/app/(main)/dashboard/_components/yaml-viewer-dialog";
+import { useState } from "react";
+import { LoadError } from "@/app/(main)/dashboard/_components/load-error";
+import { PageHeader } from "@/app/(main)/dashboard/_components/page-header";
+import { Meter, StatCard } from "@/app/(main)/dashboard/_components/stat-card";
+import { TableEmpty, TableLoading } from "@/app/(main)/dashboard/_components/table-state";
+import { type YamlTarget, YamlViewerDialog } from "@/app/(main)/dashboard/_components/yaml-viewer-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { Progress } from "@/components/ui/progress";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { apiClient, type SecurityFinding, type SecurityReport } from "@/lib/api-client";
+import { useClusterData } from "@/hooks/use-cluster-data";
+import { apiClient, type SecurityFinding } from "@/lib/api-client";
+
+const SEVERITIES: SecurityFinding["severity"][] = ["CRITICAL", "HIGH", "MEDIUM", "LOW"];
 
 const severityClass = (severity: SecurityFinding["severity"]) => {
   switch (severity) {
     case "CRITICAL":
-      return "border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-400";
+      return "border-transparent bg-highlight text-highlight-foreground";
     case "HIGH":
-      return "border-orange-500/40 bg-orange-500/10 text-orange-600 dark:text-orange-400";
+      return "border-transparent bg-primary text-primary-foreground";
     case "MEDIUM":
-      return "border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400";
+      return "border-transparent bg-foreground/8";
     default:
-      return "border-sky-500/40 bg-sky-500/10 text-sky-600 dark:text-sky-400";
+      return "border-dashed border-muted-foreground/60";
   }
 };
 
@@ -42,45 +46,21 @@ const categoryIcon = (category: SecurityFinding["category"]) => {
 };
 
 export function SecurityView() {
-  const [report, setReport] = useState<SecurityReport | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [isRefreshing, setIsRefreshing] = useState(false);
   const [search, setSearch] = useState("");
   const [severityFilter, setSeverityFilter] = useState("all");
   const [categoryFilter, setCategoryFilter] = useState("all");
+  const [yamlTarget, setYamlTarget] = useState<YamlTarget | null>(null);
+  const { data: report, error, loading, refreshing, refresh } = useClusterData(() => apiClient.getSecurityReport());
 
-  const [yamlDialog, setYamlDialog] = useState<{ open: boolean; kind: string; name: string; namespace: string }>({
-    open: false,
-    kind: "",
-    name: "",
-    namespace: "",
-  });
-
-  const fetchReport = useCallback(async () => {
-    try {
-      setIsRefreshing(true);
-      const data = await apiClient.getSecurityReport();
-      setReport(data);
-    } catch (err) {
-      toast.error(`Failed to fetch security report: ${err instanceof Error ? err.message : "Unknown error"}`);
-    } finally {
-      setLoading(false);
-      setIsRefreshing(false);
-    }
-  }, []);
-  useEffect(() => {
-    void fetchReport();
-  }, [fetchReport]);
-
-  const findings = (report?.findings ?? []).filter((f) => {
-    const matchesSearch =
-      !search ||
-      f.title.toLowerCase().includes(search.toLowerCase()) ||
-      f.resourceName.toLowerCase().includes(search.toLowerCase());
-    const matchesSeverity = severityFilter === "all" || f.severity === severityFilter;
-    const matchesCategory = categoryFilter === "all" || f.category === categoryFilter;
-    return matchesSearch && matchesSeverity && matchesCategory;
-  });
+  const query = search.trim().toLowerCase();
+  const findings = (report?.findings ?? [])
+    .filter(
+      (f) =>
+        (f.title.toLowerCase().includes(query) || f.resourceName.toLowerCase().includes(query)) &&
+        (severityFilter === "all" || f.severity === severityFilter) &&
+        (categoryFilter === "all" || f.category === categoryFilter),
+    )
+    .sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity));
 
   const categoryCards = report
     ? [
@@ -88,25 +68,21 @@ export function SecurityView() {
           label: "Workload",
           score: report.categoryScores.workload,
           icon: ShieldCheck,
-          iconClass: "border-emerald-500/20 bg-emerald-500/10 text-emerald-500",
         },
         {
           label: "Network",
           score: report.categoryScores.network,
           icon: Network,
-          iconClass: "border-violet-500/20 bg-violet-500/10 text-violet-500",
         },
         {
           label: "RBAC",
           score: report.categoryScores.rbac,
           icon: UserCheck,
-          iconClass: "border-amber-500/20 bg-amber-500/10 text-amber-500",
         },
         {
           label: "Configuration",
           score: report.categoryScores.config,
           icon: Wrench,
-          iconClass: "border-sky-500/20 bg-sky-500/10 text-sky-500",
         },
       ]
     : [];
@@ -114,48 +90,41 @@ export function SecurityView() {
   return (
     <div className="flex flex-col gap-4">
       {/* Header */}
-      <div className="from-card via-card/90 to-muted/30 flex flex-col justify-between gap-4 rounded-2xl border bg-gradient-to-r p-5 shadow-xs md:flex-row md:items-center">
-        <div className="flex items-center gap-4">
-          <div className="flex size-14 flex-col items-center justify-center rounded-2xl border border-emerald-500/20 bg-emerald-500/10">
-            <span className="font-mono text-lg font-bold text-emerald-600 dark:text-emerald-400">
-              {report?.grade ?? "-"}
-            </span>
-          </div>
-          <div>
-            <h1 className="text-xl font-bold tracking-tight">Security & CIS Benchmarks</h1>
-            <p className="text-muted-foreground mt-0.5 text-xs">
-              Overall score {report?.overallScore ?? "-"} / 100 • {report?.scannedResources ?? 0} resources scanned •{" "}
-              {report?.passedChecks ?? 0} passed, {report?.failedChecks ?? 0} failed
-            </p>
-          </div>
-        </div>
-        <Button variant="outline" size="sm" onClick={fetchReport} disabled={isRefreshing}>
-          <RefreshCw className={`mr-2 size-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
+      <PageHeader
+        title="Security Posture"
+        stats={[
+          { value: report?.grade, label: "Overall grade" },
+          { value: report?.overallScore, label: "Security score" },
+        ]}
+        description={
+          report
+            ? `${report.scannedResources} resources scanned • ${report.passedChecks} checks passed, ${report.failedChecks} failed`
+            : "Checks workloads, network, RBAC and configuration for common risks"
+        }
+      >
+        <Button variant="outline" size="sm" onClick={refresh} disabled={refreshing}>
+          <RefreshCw className={`mr-2 size-3.5 ${refreshing ? "animate-spin" : ""}`} />
           Re-scan
         </Button>
-      </div>
+      </PageHeader>
+
+      <LoadError error={error} onRetry={refresh} retrying={refreshing} />
 
       {/* Category scores */}
       <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
         {loading
           ? Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-28 rounded-xl" />)
-          : categoryCards.map((cat) => {
-              const Icon = cat.icon;
-              return (
-                <Card key={cat.label}>
-                  <CardHeader className="pb-2">
-                    <CardTitle className="flex items-center gap-1.5 text-xs font-semibold tracking-wider uppercase">
-                      <Icon className={`size-3.5 rounded-md ${cat.iconClass.split(" ").slice(2).join(" ")}`} />
-                      {cat.label}
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    <div className="font-mono text-2xl font-bold tracking-tight">{cat.score}</div>
-                    <Progress value={cat.score} className="mt-2 h-1.5" />
-                  </CardContent>
-                </Card>
-              );
-            })}
+          : categoryCards.map((category) => (
+              <StatCard
+                key={category.label}
+                label={category.label}
+                icon={category.icon}
+                value={category.score}
+                unit="of 100"
+              >
+                <Meter value={category.score} label={`${category.label} score`} highlight={category.score < 60} />
+              </StatCard>
+            ))}
       </div>
 
       {/* Findings */}
@@ -166,7 +135,7 @@ export function SecurityView() {
               <ShieldQuestion className="text-primary size-4" />
               Findings ({findings.length})
             </CardTitle>
-            <CardDescription>Violations with remediation guidance, sorted by severity</CardDescription>
+            <CardDescription>Most severe first, each with a way to fix it</CardDescription>
           </div>
         </CardHeader>
         <CardContent className="flex flex-col gap-4 px-0">
@@ -195,7 +164,7 @@ export function SecurityView() {
                 </SelectContent>
               </Select>
               <Select value={categoryFilter} onValueChange={setCategoryFilter}>
-                <SelectTrigger size="sm" className="w-44">
+                <SelectTrigger size="sm" className="w-60">
                   <span className="text-muted-foreground">Category:</span>
                   <SelectValue />
                 </SelectTrigger>
@@ -217,42 +186,38 @@ export function SecurityView() {
                 <TableHead className="py-3 font-normal">Finding</TableHead>
                 <TableHead className="hidden py-3 font-normal md:table-cell">Resource</TableHead>
                 <TableHead className="hidden py-3 font-normal lg:table-cell">Remediation</TableHead>
-                <TableHead className="w-10 py-3 font-normal" />
               </TableRow>
             </TableHeader>
             <TableBody>
               {loading ? (
-                <TableRow>
-                  <TableCell colSpan={5} className="text-muted-foreground h-12 text-xs">
-                    Loading security report...
-                  </TableCell>
-                </TableRow>
+                <TableLoading columns={4} />
               ) : findings.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={5} className="h-20 text-center">
-                    <div className="text-muted-foreground flex flex-col items-center gap-1.5 text-xs">
-                      <ShieldCheck className="size-5 text-emerald-500 opacity-70" />
-                      No findings match the current filters
-                    </div>
-                  </TableCell>
-                </TableRow>
+                <TableEmpty
+                  failed={error !== null}
+                  columns={4}
+                  icon={ShieldCheck}
+                  message={
+                    report?.findings.length === 0 ? "No problems found" : "No findings match the current filters"
+                  }
+                />
               ) : (
                 findings.map((finding) => {
                   const Icon = categoryIcon(finding.category);
                   return (
                     <TableRow key={finding.id} className="hover:bg-muted/40">
                       <TableCell>
-                        <Badge
-                          variant="outline"
-                          className={`gap-1 font-mono text-[10px] ${severityClass(finding.severity)}`}
-                        >
+                        <Badge variant="outline" className={`gap-1 text-[10px] ${severityClass(finding.severity)}`}>
                           {finding.severity}
                         </Badge>
                       </TableCell>
-                      <TableCell className="max-w-[280px]">
+                      <TableCell className="min-w-56 max-w-[340px]">
                         <div className="min-w-0">
-                          <p className="truncate text-xs font-semibold">{finding.title}</p>
-                          <p className="text-muted-foreground flex items-center gap-1 text-[10px]">
+                          <p className="text-xs font-semibold whitespace-normal">{finding.title}</p>
+                          <p className="text-muted-foreground mt-0.5 text-[11px] whitespace-normal">{finding.impact}</p>
+                          <p className="text-muted-foreground mt-0.5 text-[11px] whitespace-normal lg:hidden">
+                            {finding.remediation}
+                          </p>
+                          <p className="text-muted-foreground mt-1 flex items-center gap-1 text-[10px]">
                             <Icon className="size-2.5" />
                             {finding.category}
                           </p>
@@ -262,25 +227,28 @@ export function SecurityView() {
                         <button
                           type="button"
                           onClick={() =>
-                            setYamlDialog({
-                              open: true,
+                            setYamlTarget({
                               kind: finding.resourceKind,
                               name: finding.resourceName,
                               namespace: finding.namespace,
                             })
                           }
-                          className="text-left"
+                          className="focus-visible:ring-ring/50 max-w-full rounded text-left outline-none focus-visible:ring-3"
                         >
-                          <span className="text-muted-foreground hover:text-foreground flex items-center gap-1.5 font-mono text-xs transition-colors">
-                            <FileCode2 className="size-3" />
-                            {finding.resourceKind}/{finding.resourceName}
+                          <span className="text-muted-foreground hover:text-foreground flex items-center gap-1.5 text-xs transition-colors">
+                            <FileCode2 className="size-3 shrink-0" />
+                            <span className="truncate">
+                              {finding.resourceKind}/{finding.resourceName}
+                            </span>
                           </span>
+                          {finding.namespace && (
+                            <span className="text-muted-foreground pl-4.5 text-[10px]">{finding.namespace}</span>
+                          )}
                         </button>
                       </TableCell>
-                      <TableCell className="text-muted-foreground hidden max-w-[320px] text-xs lg:table-cell">
-                        <span className="line-clamp-2">{finding.remediation}</span>
+                      <TableCell className="text-muted-foreground hidden max-w-[320px] text-xs whitespace-normal lg:table-cell">
+                        {finding.remediation}
                       </TableCell>
-                      <TableCell />
                     </TableRow>
                   );
                 })
@@ -290,13 +258,7 @@ export function SecurityView() {
         </CardContent>
       </Card>
 
-      <YamlViewerDialog
-        open={yamlDialog.open}
-        onOpenChange={(open) => setYamlDialog((prev) => ({ ...prev, open }))}
-        resourceKind={yamlDialog.kind}
-        resourceName={yamlDialog.name}
-        namespace={yamlDialog.namespace}
-      />
+      <YamlViewerDialog target={yamlTarget} onClose={() => setYamlTarget(null)} />
     </div>
   );
 }

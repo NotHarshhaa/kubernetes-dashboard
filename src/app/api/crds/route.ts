@@ -2,161 +2,55 @@ import * as k8s from "@kubernetes/client-node";
 import { type NextRequest, NextResponse } from "next/server";
 
 import type { CustomResourceDefinitionItem } from "@/lib/api-client";
-import { getKubeConfig } from "@/lib/k8s-client";
+import { getDemoCrds } from "@/lib/demo-crds";
+import { errorResponse, getLiveConfig } from "@/lib/k8s-client";
+import { toIso } from "@/lib/k8s-mappers";
 
-const DEMO_MODE = process.env.NEXT_PUBLIC_DEMO_MODE === "true";
+const COUNT_CONCURRENCY = 20;
 
-const DEMO_CRDS: CustomResourceDefinitionItem[] = [
-  {
-    name: "certificates.cert-manager.io",
-    group: "cert-manager.io",
-    version: "v1",
-    kind: "Certificate",
-    singularName: "certificate",
-    scope: "Namespaced",
-    established: true,
-    categories: ["cert-manager"],
-    creationTimestamp: new Date(Date.now() - 86400000 * 24).toISOString(),
-    instanceCount: 14,
-  },
-  {
-    name: "issuers.cert-manager.io",
-    group: "cert-manager.io",
-    version: "v1",
-    kind: "Issuer",
-    singularName: "issuer",
-    scope: "Namespaced",
-    established: true,
-    categories: ["cert-manager"],
-    creationTimestamp: new Date(Date.now() - 86400000 * 24).toISOString(),
-    instanceCount: 4,
-  },
-  {
-    name: "virtualservices.networking.istio.io",
-    group: "networking.istio.io",
-    version: "v1beta1",
-    kind: "VirtualService",
-    singularName: "virtualservice",
-    scope: "Namespaced",
-    established: true,
-    categories: ["istio-io", "networking-istio-io"],
-    creationTimestamp: new Date(Date.now() - 86400000 * 18).toISOString(),
-    instanceCount: 8,
-  },
-  {
-    name: "destinationrules.networking.istio.io",
-    group: "networking.istio.io",
-    version: "v1beta1",
-    kind: "DestinationRule",
-    singularName: "destinationrule",
-    scope: "Namespaced",
-    established: true,
-    categories: ["istio-io", "networking-istio-io"],
-    creationTimestamp: new Date(Date.now() - 86400000 * 18).toISOString(),
-    instanceCount: 6,
-  },
-  {
-    name: "servicemonitors.monitoring.coreos.com",
-    group: "monitoring.coreos.com",
-    version: "v1",
-    kind: "ServiceMonitor",
-    singularName: "servicemonitor",
-    scope: "Namespaced",
-    established: true,
-    categories: ["prometheus-operator"],
-    creationTimestamp: new Date(Date.now() - 86400000 * 30).toISOString(),
-    instanceCount: 22,
-  },
-  {
-    name: "prometheuses.monitoring.coreos.com",
-    group: "monitoring.coreos.com",
-    version: "v1",
-    kind: "Prometheus",
-    singularName: "prometheus",
-    scope: "Namespaced",
-    established: true,
-    categories: ["prometheus-operator"],
-    creationTimestamp: new Date(Date.now() - 86400000 * 30).toISOString(),
-    instanceCount: 2,
-  },
-  {
-    name: "nodepools.karpenter.sh",
-    group: "karpenter.sh",
-    version: "v1",
-    kind: "NodePool",
-    singularName: "nodepool",
-    scope: "Cluster",
-    established: true,
-    categories: ["karpenter"],
-    creationTimestamp: new Date(Date.now() - 86400000 * 12).toISOString(),
-    instanceCount: 3,
-  },
-  {
-    name: "clusterpolicies.kyverno.io",
-    group: "kyverno.io",
-    version: "v1",
-    kind: "ClusterPolicy",
-    singularName: "clusterpolicy",
-    scope: "Cluster",
-    established: true,
-    categories: ["kyverno"],
-    creationTimestamp: new Date(Date.now() - 86400000 * 40).toISOString(),
-    instanceCount: 19,
-  },
-  {
-    name: "sealedsecrets.bitnami.com",
-    group: "bitnami.com",
-    version: "v1alpha1",
-    kind: "SealedSecret",
-    singularName: "sealedsecret",
-    scope: "Namespaced",
-    established: true,
-    categories: ["secrets"],
-    creationTimestamp: new Date(Date.now() - 86400000 * 15).toISOString(),
-    instanceCount: 11,
-  },
-];
+async function countInstances(api: k8s.CustomObjectsApi, crd: k8s.V1CustomResourceDefinition, version: string) {
+  try {
+    // One item is enough: the API server reports how many more there are.
+    const list = (await api.listClusterCustomObject({
+      group: crd.spec.group,
+      version,
+      plural: crd.spec.names.plural,
+      limit: 1,
+    })) as { items?: unknown[]; metadata?: { remainingItemCount?: number } };
+    return (list.items?.length ?? 0) + (list.metadata?.remainingItemCount ?? 0);
+  } catch {
+    return undefined;
+  }
+}
 
 export async function GET(request: NextRequest) {
-  const { kc, isAvailable } = getKubeConfig(request);
-
-  if (DEMO_MODE || !isAvailable) {
-    return NextResponse.json(DEMO_CRDS);
-  }
-
+  const kc = getLiveConfig(request);
+  if (!kc) return NextResponse.json(getDemoCrds());
   try {
-    const apiextApi = kc.makeApiClient(k8s.ApiextensionsV1Api);
-    const res = await apiextApi.listCustomResourceDefinition();
-
-    if (!res.items || res.items.length === 0) {
-      return NextResponse.json(DEMO_CRDS);
+    const { items } = await kc.makeApiClient(k8s.ApiextensionsV1Api).listCustomResourceDefinition();
+    const customObjects = kc.makeApiClient(k8s.CustomObjectsApi);
+    const crds: CustomResourceDefinitionItem[] = [];
+    for (let start = 0; start < items.length; start += COUNT_CONCURRENCY) {
+      const batch = items.slice(start, start + COUNT_CONCURRENCY).map(async (crd) => {
+        const { spec } = crd;
+        const version = (spec.versions.find((v) => v.served && v.storage) ?? spec.versions.find((v) => v.served))?.name;
+        return {
+          name: crd.metadata?.name ?? "",
+          group: spec.group,
+          version: version ?? "-",
+          kind: spec.names.kind,
+          singularName: spec.names.singular ?? spec.names.kind.toLowerCase(),
+          scope: spec.scope === "Namespaced" ? ("Namespaced" as const) : ("Cluster" as const),
+          established: crd.status?.conditions?.some((c) => c.type === "Established" && c.status === "True") ?? false,
+          categories: spec.names.categories ?? [],
+          creationTimestamp: toIso(crd.metadata?.creationTimestamp) ?? "",
+          instanceCount: version ? await countInstances(customObjects, crd, version) : undefined,
+        };
+      });
+      crds.push(...(await Promise.all(batch)));
     }
-
-    const crds: CustomResourceDefinitionItem[] = res.items.map((item: k8s.V1CustomResourceDefinition) => {
-      const versions = item.spec?.versions ?? [];
-      const servedVersion = versions.find((v) => v.served) ?? versions[0];
-      const established =
-        item.status?.conditions?.some((c) => c.type === "Established" && c.status === "True") ?? false;
-
-      return {
-        name: item.metadata?.name ?? "",
-        group: item.spec?.group ?? "",
-        version: servedVersion?.name ?? "v1",
-        kind: item.spec?.names?.kind ?? "",
-        singularName: item.spec?.names?.singular ?? item.spec?.names?.kind?.toLowerCase() ?? "",
-        scope: item.spec?.scope === "Namespaced" ? "Namespaced" : "Cluster",
-        established,
-        categories: item.spec?.names?.categories ?? [],
-        creationTimestamp: item.metadata?.creationTimestamp
-          ? new Date(item.metadata.creationTimestamp).toISOString()
-          : new Date().toISOString(),
-        instanceCount: Math.floor(Math.random() * 8) + 1,
-      };
-    });
-
     return NextResponse.json(crds);
   } catch (error) {
-    console.warn("Error fetching real CRDs from K8s, using cloud-native fallback set:", error);
-    return NextResponse.json(DEMO_CRDS);
+    return errorResponse(error);
   }
 }

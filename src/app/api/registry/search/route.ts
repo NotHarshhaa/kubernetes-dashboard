@@ -1,205 +1,177 @@
 import { type NextRequest, NextResponse } from "next/server";
 
+import type { RegistrySearchResponse } from "@/lib/api-client";
 import { CURATED_DOCKER_IMAGES, type DockerHubRepository } from "@/lib/docker-registry";
+import { errorResponse, RequestError } from "@/lib/k8s-client";
+
+const HUB = "https://hub.docker.com/v2";
+
+interface HubRepository {
+  name: string;
+  namespace?: string;
+  description?: string;
+  star_count?: number;
+  pull_count?: number;
+  is_private?: boolean;
+  last_updated?: string;
+}
+
+interface HubSearchResult {
+  repo_name: string;
+  short_description?: string;
+  star_count?: number;
+  pull_count?: number;
+  is_official?: boolean;
+  is_automated?: boolean;
+  repo_owner?: string;
+}
+
+interface HubPage<T> {
+  count?: number;
+  results?: T[];
+}
+
+/** Returns null for anything that does not exist, and throws when Docker Hub cannot answer. */
+async function hubGet<T>(path: string, token?: string | null): Promise<T | null> {
+  const response = await fetch(`${HUB}${path}`, {
+    headers: { Accept: "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    signal: AbortSignal.timeout(10_000),
+    // Answers for a signed-in account must never end up in a cache shared with other people.
+    ...(token ? { cache: "no-store" as const } : { next: { revalidate: 120 } }),
+  });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`Docker Hub returned HTTP ${response.status}`);
+  return (await response.json()) as T;
+}
+
+const toRepository = (repo: HubRepository, owner: string): DockerHubRepository => ({
+  repoName: `${repo.namespace || owner}/${repo.name}`,
+  shortDescription: repo.description || "No description",
+  starCount: repo.star_count ?? 0,
+  pullCount: repo.pull_count ?? 0,
+  isOfficial: false,
+  publisher: repo.namespace || owner,
+  categories: [repo.is_private ? "Private" : "Public"],
+  updatedAt: repo.last_updated,
+});
+
+async function getOwnRepositories(username: string, token: string): Promise<RegistrySearchResponse> {
+  const path = `/repositories/${encodeURIComponent(username)}/?page_size=100`;
+  const page = await hubGet<HubPage<HubRepository>>(path, token);
+  const results = (page?.results ?? []).map((repo) => toRepository(repo, username));
+  return { results, total: page?.count ?? results.length, source: "user-repositories" };
+}
+
+async function searchHub(
+  query: string,
+  username: string | null,
+  token: string | null,
+): Promise<RegistrySearchResponse> {
+  const [owner, name, ...rest] = query.split("/");
+  const isNamespace = !name && !query.includes(" ");
+  // The token only widens what is visible in the signed-in account's own namespace.
+  const ownToken = username && owner.toLowerCase() === username.toLowerCase() ? token : null;
+
+  const [namespacePage, exact, search] = await Promise.all([
+    isNamespace
+      ? hubGet<HubPage<HubRepository>>(`/repositories/${encodeURIComponent(query)}/?page_size=50`, ownToken).catch(
+          () => null,
+        )
+      : null,
+    name && rest.length === 0
+      ? hubGet<HubRepository>(
+          `/repositories/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/`,
+          ownToken,
+        ).catch(() => null)
+      : null,
+    hubGet<HubPage<HubSearchResult>>(`/search/repositories/?query=${encodeURIComponent(query)}&page_size=50`),
+  ]);
+
+  const found = new Map<string, DockerHubRepository>();
+  const add = (repo: DockerHubRepository) => {
+    if (!found.has(repo.repoName)) found.set(repo.repoName, repo);
+  };
+  if (exact) add(toRepository(exact, owner));
+  const keyword = (search?.results ?? []).map(
+    (item): DockerHubRepository => ({
+      repoName: item.repo_name,
+      shortDescription: item.short_description || "No description",
+      starCount: item.star_count ?? 0,
+      pullCount: item.pull_count ?? 0,
+      isOfficial: Boolean(item.is_official),
+      isAutomated: Boolean(item.is_automated),
+      publisher: item.is_official
+        ? "Docker Official"
+        : item.repo_owner || (item.repo_name.includes("/") ? item.repo_name.split("/")[0] : "Community"),
+      categories: [item.is_official ? "Official Image" : "Community"],
+    }),
+  );
+  // "nginx" is both an official image and an organization: show the image first.
+  for (const repo of keyword.filter((r) => r.isOfficial && r.repoName === query)) add(repo);
+  for (const repo of namespacePage?.results ?? []) add(toRepository(repo, query));
+  for (const repo of keyword) add(repo);
+
+  return {
+    results: [...found.values()],
+    total: found.size,
+    source: "docker-hub",
+    matchedNamespace: namespacePage?.results?.length ? query : undefined,
+  };
+}
+
+function browseCurated(query: string): RegistrySearchResponse {
+  const text = query.toLowerCase();
+  const results = CURATED_DOCKER_IMAGES.filter(
+    (item) => item.repoName.toLowerCase().includes(text) || item.shortDescription.toLowerCase().includes(text),
+  );
+  return { results, total: results.length, source: "curated" };
+}
 
 export async function GET(request: NextRequest) {
-  const { searchParams } = new URL(request.url);
-  const rawQuery = searchParams.get("q")?.trim() || "";
-  const filter = searchParams.get("filter") || "all";
-  const category = searchParams.get("category") || "all";
-  const dockerToken = request.headers.get("x-docker-token");
-  const dockerUsername = request.headers.get("x-docker-username");
+  const { searchParams } = request.nextUrl;
+  const query = (searchParams.get("q") ?? "").trim().replace(/^@/, "").replace(/\/$/, "");
+  const filter = searchParams.get("filter") ?? "all";
+  const category = searchParams.get("category") ?? "all";
+  const token = request.headers.get("x-docker-token");
+  const username = request.headers.get("x-docker-username");
 
-  const cleanQuery = rawQuery.replace(/^@/, "").replace(/\/$/, "").trim();
-
-  // 1. If user explicitly requests their connected account's private/personal repositories
-  if (filter === "mine" && dockerUsername) {
-    try {
-      const headers: Record<string, string> = { Accept: "application/json" };
-      if (dockerToken) {
-        headers.Authorization = `Bearer ${dockerToken}`;
-      }
-      const response = await fetch(
-        `https://hub.docker.com/v2/repositories/${encodeURIComponent(dockerUsername)}/?page_size=50`,
-        { headers, next: { revalidate: 60 } },
-      );
-
-      if (response.ok) {
-        const data = await response.json();
-        const results: DockerHubRepository[] = (data.results || []).map(
-          (repo: {
-            name: string;
-            namespace?: string;
-            description?: string;
-            star_count?: number;
-            pull_count?: number;
-            is_private?: boolean;
-            last_updated?: string;
-          }) => ({
-            repoName: `${repo.namespace || dockerUsername}/${repo.name}`,
-            shortDescription: repo.description || "Personal Docker repository",
-            starCount: repo.star_count || 0,
-            pullCount: repo.pull_count || 0,
-            isOfficial: false,
-            publisher: repo.namespace || dockerUsername,
-            categories: repo.is_private ? ["Private Repo"] : ["Public Repo"],
-            updatedAt: repo.last_updated,
-          }),
+  try {
+    let response: RegistrySearchResponse;
+    if (filter === "mine") {
+      if (!username || !token) throw new RequestError("Connect your Docker Hub account to see your repositories", 401);
+      try {
+        response = await getOwnRepositories(username, token);
+      } catch {
+        throw new RequestError(
+          "Could not load your repositories. Your Docker Hub session may have expired: reconnect.",
+          502,
         );
-        return NextResponse.json({
-          results,
-          total: data.count || results.length,
-          source: "user-repositories",
-          namespace: dockerUsername,
-        });
       }
-    } catch {
-      // Fallback
-    }
-  }
-
-  // 2. If a search query is provided
-  if (cleanQuery) {
-    const combinedResults: DockerHubRepository[] = [];
-    const seenRepos = new Set<string>();
-
-    const headers: Record<string, string> = { Accept: "application/json" };
-    if (dockerToken && dockerUsername && cleanQuery.toLowerCase() === dockerUsername.toLowerCase()) {
-      headers.Authorization = `Bearer ${dockerToken}`;
-    }
-
-    // A) Check if cleanQuery is a specific Docker username / organization namespace
-    // (e.g. "harshhaareddy", "bitnami", "grafana", "hashicorp")
-    if (!cleanQuery.includes(" ") && !cleanQuery.includes("/")) {
+      const text = query.toLowerCase();
+      response.results = response.results.filter((r) => r.repoName.toLowerCase().includes(text));
+    } else if (query) {
       try {
-        const userRepoUrl = `https://hub.docker.com/v2/repositories/${encodeURIComponent(cleanQuery)}/?page_size=50`;
-        const userRes = await fetch(userRepoUrl, { headers, next: { revalidate: 120 } });
-
-        if (userRes.ok) {
-          const userData = await userRes.json();
-          if (Array.isArray(userData.results) && userData.results.length > 0) {
-            for (const repo of userData.results) {
-              const fullName = `${repo.namespace || cleanQuery}/${repo.name}`;
-              if (!seenRepos.has(fullName)) {
-                seenRepos.add(fullName);
-                combinedResults.push({
-                  repoName: fullName,
-                  shortDescription: repo.description || `Repository by @${cleanQuery}`,
-                  starCount: repo.star_count || 0,
-                  pullCount: repo.pull_count || 0,
-                  isOfficial: false,
-                  publisher: repo.namespace || cleanQuery,
-                  categories: repo.is_private ? ["Private Repo"] : ["User Repository"],
-                  updatedAt: repo.last_updated,
-                });
-              }
-            }
-          }
-        }
-      } catch {
-        // Continue to keyword search
+        response = await searchHub(query, username, token);
+      } catch (error) {
+        console.warn("Docker Hub search failed:", error instanceof Error ? error.message : error);
+        response = {
+          ...browseCurated(query),
+          warning: "Docker Hub could not be reached. Showing matches from the built-in list.",
+        };
       }
+    } else {
+      response = browseCurated("");
     }
 
-    // B) Check if cleanQuery is an exact image (e.g. "harshhaareddy/kubernetes-dashboard")
-    if (cleanQuery.includes("/") && cleanQuery.split("/").length === 2) {
-      const [ns, repoName] = cleanQuery.split("/");
-      try {
-        const exactUrl = `https://hub.docker.com/v2/repositories/${encodeURIComponent(ns)}/${encodeURIComponent(repoName)}/`;
-        const exactRes = await fetch(exactUrl, { headers, next: { revalidate: 120 } });
-        if (exactRes.ok) {
-          const exactData = await exactRes.json();
-          const fullName = `${exactData.namespace || ns}/${exactData.name || repoName}`;
-          if (!seenRepos.has(fullName)) {
-            seenRepos.add(fullName);
-            combinedResults.unshift({
-              repoName: fullName,
-              shortDescription: exactData.description || `Docker container image ${fullName}`,
-              starCount: exactData.star_count || 0,
-              pullCount: exactData.pull_count || 0,
-              isOfficial: false,
-              publisher: exactData.namespace || ns,
-              categories: ["Direct Match"],
-              updatedAt: exactData.last_updated,
-            });
-          }
-        }
-      } catch {
-        // Continue to general search
-      }
+    let { results } = response;
+    if (filter === "official") results = results.filter((r) => r.isOfficial);
+    if (filter === "community") results = results.filter((r) => !r.isOfficial);
+    // Docker Hub's search has no categories, so they only narrow the built-in list.
+    if (category !== "all" && response.source === "curated") {
+      results = results.filter((r) => r.categories?.some((c) => c.toLowerCase() === category.toLowerCase()));
     }
-
-    // C) Also query general Docker Hub search API to get related matching repositories
-    try {
-      const searchUrl = `https://hub.docker.com/v2/search/repositories/?query=${encodeURIComponent(cleanQuery)}&page_size=25`;
-      const searchRes = await fetch(searchUrl, {
-        headers: { Accept: "application/json" },
-        next: { revalidate: 120 },
-      });
-
-      if (searchRes.ok) {
-        const searchData = await searchRes.json();
-        for (const item of searchData.results || []) {
-          if (!seenRepos.has(item.repo_name)) {
-            seenRepos.add(item.repo_name);
-            combinedResults.push({
-              repoName: item.repo_name,
-              shortDescription: item.short_description || "Container image on Docker Hub",
-              starCount: item.star_count || 0,
-              pullCount: item.pull_count || 0,
-              isOfficial: Boolean(item.is_official),
-              isAutomated: Boolean(item.is_automated),
-              publisher: item.is_official ? "Docker Official" : item.repo_owner || "Community",
-              categories: item.is_official ? ["Official Image"] : ["Community"],
-            });
-          }
-        }
-      }
-    } catch {
-      // Fall through
-    }
-
-    if (combinedResults.length > 0) {
-      let filtered = combinedResults;
-      // Only apply strict official/community filter if the user isn't searching for a specific user/repo
-      if (filter === "official" && !cleanQuery.includes("/") && combinedResults.some((r) => r.isOfficial)) {
-        filtered = filtered.filter((r) => r.isOfficial);
-      } else if (filter === "community") {
-        filtered = filtered.filter((r) => !r.isOfficial);
-      }
-
-      if (category && category !== "all" && category !== "Official Images") {
-        const catLower = category.toLowerCase();
-        filtered = filtered.filter((r) => r.categories?.some((c) => c.toLowerCase().includes(catLower)));
-      }
-
-      return NextResponse.json({
-        results: filtered.length > 0 ? filtered : combinedResults,
-        total: combinedResults.length,
-        source: "docker-hub",
-        matchedNamespace: !cleanQuery.includes(" ") ? cleanQuery : undefined,
-      });
-    }
+    return NextResponse.json({ ...response, results, total: results.length });
+  } catch (error) {
+    return errorResponse(error);
   }
-
-  // 3. Curated Fallback & Default Browse View
-  let curated = CURATED_DOCKER_IMAGES;
-  if (cleanQuery) {
-    const qLower = cleanQuery.toLowerCase();
-    curated = curated.filter(
-      (item) => item.repoName.toLowerCase().includes(qLower) || item.shortDescription.toLowerCase().includes(qLower),
-    );
-  }
-
-  if (category && category !== "all") {
-    curated = curated.filter((item) => item.categories?.some((cat) => cat.toLowerCase() === category.toLowerCase()));
-  }
-
-  if (filter === "official") {
-    curated = curated.filter((item) => item.isOfficial);
-  } else if (filter === "community") {
-    curated = curated.filter((item) => !item.isOfficial);
-  }
-
-  return NextResponse.json({ results: curated, total: curated.length, source: "curated" });
 }

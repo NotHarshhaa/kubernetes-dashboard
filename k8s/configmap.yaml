@@ -4,21 +4,8 @@ metadata:
   name: kubernetes-dashboard-config
   namespace: default
 data:
-  NODE_ENV: "production"
-  PORT: "3000"
-  HOSTNAME: "0.0.0.0"
-  REFRESH_INTERVAL: "10000"
-  THEME: "light"
----
-apiVersion: v1
-kind: Secret
-metadata:
-  name: kubernetes-dashboard-secrets
-  namespace: default
-type: Opaque
-data:
-  # Base64 encoded values
-  # echo -n "admin" | base64
-  KUBERNETES_DASHBOARD_USERNAME: YWRtaW4=
-  # echo -n "password123" | base64
-  KUBERNETES_DASHBOARD_PASSWORD: cGFzc3dvcmQxMjM=
+  # Loaded into the dashboard's environment by deployment.yaml. Restart the deployment after a change.
+  # Set to "true" to show the built-in sample data instead of this cluster.
+  NEXT_PUBLIC_DEMO_MODE: "false"
+  # Custom AI endpoints the dashboard may call, as comma-separated origins such as "http://ollama.ai:11434".
+  ALLOWED_AI_ENDPOINT_ORIGINS: ""

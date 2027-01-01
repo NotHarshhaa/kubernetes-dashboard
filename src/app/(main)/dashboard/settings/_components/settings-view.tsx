@@ -2,7 +2,6 @@
 
 import {
   Bot,
-  Check,
   Download,
   Eye,
   EyeOff,
@@ -12,95 +11,101 @@ import {
   RefreshCw,
   Save,
   Server,
-  Settings2,
   Sparkles,
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { LoadError } from "@/app/(main)/dashboard/_components/load-error";
+import { PageHeader } from "@/app/(main)/dashboard/_components/page-header";
 import { DockerAccountDialog } from "@/app/(main)/dashboard/registry/_components/docker-account-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
+import { useClusterData } from "@/hooks/use-cluster-data";
 import {
   type AiProvider,
   type AiSettings,
   DEFAULT_AI_SETTINGS,
+  DEFAULT_MODELS,
   getClientAiSettings,
   saveClientAiSettings,
 } from "@/lib/ai-diagnostics";
-import { apiClient, type ClusterInfo, type ContextItem } from "@/lib/api-client";
+import { apiClient, type ContextItem } from "@/lib/api-client";
+import { downloadText } from "@/lib/browser";
+import {
+  DEFAULT_REFRESH_INTERVAL,
+  getClusterDisplayName,
+  getRefreshInterval,
+  saveDashboardSettings,
+} from "@/lib/dashboard-settings";
 import { type DockerAccount, getStoredDockerAccount } from "@/lib/docker-registry";
 
-type SaveStatus = "idle" | "saving" | "saved";
-
 const MODEL_PRESETS: Record<AiProvider, string[]> = {
-  openai: ["gpt-4o-mini", "gpt-4o", "gpt-4-turbo", "o1-mini"],
-  gemini: ["gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.0-flash"],
-  anthropic: ["claude-3-5-sonnet-20241022", "claude-3-5-haiku-20241022", "claude-3-opus-20240229"],
+  openai: ["gpt-6-luna"],
+  gemini: ["gemini-3.8-flash"],
+  anthropic: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"],
   custom: ["llama3", "mistral", "deepseek-r1", "qwen2.5"],
 };
 
+const KEY_PLACEHOLDERS: Record<AiProvider, string> = {
+  openai: "sk-...",
+  gemini: "AIza...",
+  anthropic: "sk-ant-...",
+  custom: "Only if your endpoint needs one",
+};
+
 export function SettingsView() {
-  const [clusterName, setClusterName] = useState("production-cluster");
-  const [refreshInterval, setRefreshInterval] = useState("10");
-  const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
-  const [clusterInfo, setClusterInfo] = useState<ClusterInfo | null>(null);
+  const [clusterName, setClusterName] = useState("");
+  const [refreshInterval, setRefreshInterval] = useState(String(DEFAULT_REFRESH_INTERVAL));
   const [contexts, setContexts] = useState<ContextItem[]>([]);
   const [currentContext, setCurrentContext] = useState("");
+  const { data: clusterInfo, error, refreshing, refresh } = useClusterData(apiClient.getClusterInfo, { auto: false });
 
-  // AI Copilot Settings
   const [aiSettings, setAiSettings] = useState<AiSettings>(DEFAULT_AI_SETTINGS);
   const [showApiKey, setShowApiKey] = useState(false);
   const [testingAi, setTestingAi] = useState(false);
 
-  // Docker Registry Account
   const [dockerAccount, setDockerAccount] = useState<DockerAccount | null>(null);
   const [dockerDialogOpen, setDockerDialogOpen] = useState(false);
 
   useEffect(() => {
-    setClusterName(localStorage.getItem("k8s-cluster-name") || "production-cluster");
-    setRefreshInterval(localStorage.getItem("k8s-refresh-interval") || "10");
+    setClusterName(getClusterDisplayName());
+    setRefreshInterval(String(getRefreshInterval()));
     setAiSettings(getClientAiSettings());
     setDockerAccount(getStoredDockerAccount());
-
-    apiClient
-      .getClusterInfo()
-      .then(setClusterInfo)
-      .catch(() => {
-        // Cluster info unavailable — placeholders are shown instead.
-      });
     apiClient
       .getContexts()
       .then((res) => {
         setContexts(res.contexts);
-        const stored = typeof window !== "undefined" ? localStorage.getItem("k8s-context") : null;
-        setCurrentContext(stored || res.currentContext);
+        setCurrentContext(res.currentContext);
       })
       .catch(() => {
-        // Cluster info unavailable — placeholders are shown instead.
+        // The connection card already reports that the server does not answer.
       });
   }, []);
 
-  const handleProviderChange = (newProvider: AiProvider) => {
+  // A key belongs to one provider: it must not be sent to the next one.
+  const handleProviderChange = (provider: AiProvider) => {
     setAiSettings((prev) => ({
       ...prev,
-      provider: newProvider,
-      model: MODEL_PRESETS[newProvider][0],
-      customEndpoint:
-        newProvider === "custom" && !prev.customEndpoint ? "http://localhost:11434/v1" : prev.customEndpoint,
+      provider,
+      model: "",
+      apiKey: "",
+      customEndpoint: provider === "custom" ? prev.customEndpoint || "http://localhost:11434/v1" : prev.customEndpoint,
     }));
   };
 
+  const isAiConfigured =
+    aiSettings.provider === "custom"
+      ? Boolean(aiSettings.customEndpoint?.trim() && aiSettings.model.trim())
+      : aiSettings.apiKey.trim() !== "";
+
   const handleTestAiConnection = async () => {
-    if (!aiSettings.apiKey && aiSettings.provider !== "custom") {
-      toast.error("Please enter an API key before testing");
-      return;
-    }
     setTestingAi(true);
     try {
       const res = await apiClient.diagnoseWithAi(
@@ -109,14 +114,14 @@ export function SettingsView() {
           namespace: "default",
           container: "test",
           status: "Running",
-          userQuery: "Confirm diagnostic copilot connectivity and configuration.",
+          userQuery: "This is a connection test. Answer in one short sentence.",
         },
-        aiSettings,
+        { ...aiSettings, enabled: true },
       );
       if (res.isAiGenerated) {
-        toast.success(`Connected successfully to ${res.providerUsed}!`);
+        toast.success(`${res.providerUsed} answered${res.modelUsed ? ` with ${res.modelUsed}` : ""}`);
       } else {
-        toast.info(`Engine active: ${res.providerUsed}`);
+        toast.error(res.warning ?? "The provider did not answer");
       }
     } catch (err) {
       toast.error(`Connection failed: ${err instanceof Error ? err.message : "Unknown error"}`);
@@ -126,76 +131,44 @@ export function SettingsView() {
   };
 
   const handleSave = () => {
-    setSaveStatus("saving");
-    localStorage.setItem("k8s-cluster-name", clusterName);
-    localStorage.setItem("k8s-refresh-interval", refreshInterval);
-    saveClientAiSettings(aiSettings);
-
-    setTimeout(() => {
-      setSaveStatus("saved");
-      toast.success("Settings & AI Configuration saved");
-      setTimeout(() => setSaveStatus("idle"), 2000);
-    }, 500);
+    try {
+      saveDashboardSettings({ clusterName, refreshInterval: Number(refreshInterval) });
+      saveClientAiSettings({ ...aiSettings, apiKey: aiSettings.apiKey.trim(), model: aiSettings.model.trim() });
+      toast.success("Settings saved");
+    } catch {
+      toast.error("The browser did not allow the settings to be stored");
+    }
   };
 
   const handleExport = () => {
+    const { apiKey, ...exportedAiSettings } = aiSettings;
     const config = {
       clusterName,
-      refreshInterval: Number.parseInt(refreshInterval, 10),
+      refreshInterval: Number(refreshInterval),
       activeContext: currentContext,
-      aiSettings: {
-        ...aiSettings,
-        // Mask API key for export security
-        apiKey: aiSettings.apiKey ? "********" : "",
-      },
+      aiSettings: { ...exportedAiSettings, hasApiKey: apiKey !== "" },
       exportedAt: new Date().toISOString(),
     };
-    const blob = new Blob([JSON.stringify(config, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "k8s-dashboard-config.json";
-    a.click();
-    URL.revokeObjectURL(url);
-    toast.success("Configuration exported");
+    downloadText("k8s-dashboard-config.json", JSON.stringify(config, null, 2), "application/json");
   };
 
   return (
     <div className="flex flex-col gap-4">
+      <PageHeader title="Settings" description="Kept in this browser. They apply to the screens you open after saving.">
+        <Button variant="outline" size="sm" onClick={handleExport}>
+          <Download className="size-3.5" />
+          Export
+        </Button>
+        <Button size="sm" onClick={handleSave}>
+          <Save />
+          Save
+        </Button>
+      </PageHeader>
       <Card>
-        <CardHeader className="border-b">
-          <div>
-            <CardTitle className="flex items-center gap-2 text-xl leading-none">
-              <Settings2 className="text-primary size-5" />
-              Dashboard Settings
-            </CardTitle>
-            <CardDescription className="mt-1 max-w-xl leading-snug">
-              General dashboard behavior, AI Error Copilot keys, and cluster connection details.
-            </CardDescription>
-          </div>
-          <CardAction className="flex items-center gap-2">
-            <Button variant="outline" size="sm" onClick={handleExport}>
-              <Download className="size-3.5" />
-              Export
-            </Button>
-            <Button size="sm" onClick={handleSave} disabled={saveStatus !== "idle"}>
-              {saveStatus === "saving" ? (
-                <RefreshCw className="size-3.5 animate-spin" />
-              ) : saveStatus === "saved" ? (
-                <Check className="size-3.5" />
-              ) : (
-                <Save className="size-3.5" />
-              )}
-              {saveStatus === "saving" ? "Saving..." : saveStatus === "saved" ? "Saved" : "Save Changes"}
-            </Button>
-          </CardAction>
-        </CardHeader>
         <CardContent className="flex flex-col gap-6 py-6">
           {/* General Section */}
           <div className="flex flex-col gap-4">
-            <CardTitle className="text-muted-foreground text-xs font-semibold tracking-wider uppercase">
-              General
-            </CardTitle>
+            <CardTitle className="text-muted-foreground text-xs font-semibold ">General</CardTitle>
             <div className="grid gap-4 md:grid-cols-2">
               <div className="flex flex-col gap-1.5">
                 <label htmlFor="cluster-name" className="text-xs font-medium">
@@ -205,9 +178,12 @@ export function SettingsView() {
                   id="cluster-name"
                   value={clusterName}
                   onChange={(e) => setClusterName(e.target.value)}
+                  placeholder={currentContext}
                   className="h-8 text-xs"
                 />
-                <span className="text-muted-foreground text-[10px]">Shown in the header and exports.</span>
+                <span className="text-muted-foreground text-[10px]">
+                  Shown on the Overview screen. Leave empty to use the name of the context.
+                </span>
               </div>
               <div className="flex flex-col gap-1.5">
                 <label htmlFor="refresh-interval" className="text-xs font-medium">
@@ -226,7 +202,7 @@ export function SettingsView() {
                   </SelectContent>
                 </Select>
                 <span className="text-muted-foreground text-[10px]">
-                  How often list views re-fetch live cluster data.
+                  How often the screens load fresh data while their tab is visible.
                 </span>
               </div>
             </div>
@@ -236,15 +212,14 @@ export function SettingsView() {
 
           {/* AI Copilot & Diagnostics Section */}
           <div className="flex flex-col gap-4">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-4">
               <div>
-                <CardTitle className="text-muted-foreground flex items-center gap-2 text-xs font-semibold tracking-wider uppercase">
-                  <Sparkles className="size-3.5 text-indigo-500" />
-                  AI Error Diagnostics Copilot
+                <CardTitle className="text-muted-foreground flex items-center gap-2 text-xs font-semibold ">
+                  <Sparkles className="size-3.5" />
+                  AI Diagnostics
                 </CardTitle>
                 <p className="text-muted-foreground mt-0.5 text-[11px]">
-                  Real-time root cause analysis and remediation suggestions for failed pods, crash loops, and error
-                  logs.
+                  Finds the likely cause of failing pods from their status, events and logs, and suggests fixes.
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -257,7 +232,7 @@ export function SettingsView() {
               </div>
             </div>
 
-            <div className="rounded-xl border bg-muted/20 p-4 space-y-4">
+            <div className="rounded-xl bg-surface p-4 space-y-4">
               <div className="grid gap-4 md:grid-cols-2">
                 {/* Provider selection */}
                 <div className="flex flex-col gap-1.5">
@@ -276,9 +251,7 @@ export function SettingsView() {
                       <SelectItem value="custom">Custom / Local (Ollama, vLLM)</SelectItem>
                     </SelectContent>
                   </Select>
-                  <span className="text-muted-foreground text-[10px]">
-                    Select the LLM provider for pod failure analysis.
-                  </span>
+                  <span className="text-muted-foreground text-[10px]">Changing the provider clears the key.</span>
                 </div>
 
                 {/* Model selection */}
@@ -286,33 +259,23 @@ export function SettingsView() {
                   <label htmlFor="ai-model" className="text-xs font-medium">
                     Model
                   </label>
-                  <div className="flex gap-2">
-                    <Select
-                      value={aiSettings.model}
-                      onValueChange={(val) => setAiSettings((prev) => ({ ...prev, model: val }))}
-                    >
-                      <SelectTrigger id="ai-model" className="h-8 text-xs flex-1">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {MODEL_PRESETS[aiSettings.provider]?.map((m) => (
-                          <SelectItem key={m} value={m} className="font-mono text-xs">
-                            {m}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    {aiSettings.provider === "custom" && (
-                      <Input
-                        placeholder="Custom model"
-                        value={aiSettings.model}
-                        onChange={(e) => setAiSettings((prev) => ({ ...prev, model: e.target.value }))}
-                        className="h-8 text-xs w-36 font-mono"
-                      />
-                    )}
-                  </div>
+                  <Input
+                    id="ai-model"
+                    list="ai-model-presets"
+                    placeholder={DEFAULT_MODELS[aiSettings.provider] || "Name of the model"}
+                    value={aiSettings.model}
+                    onChange={(e) => setAiSettings((prev) => ({ ...prev, model: e.target.value }))}
+                    className="h-8 text-xs"
+                  />
+                  <datalist id="ai-model-presets">
+                    {MODEL_PRESETS[aiSettings.provider].map((model) => (
+                      <option key={model} value={model} />
+                    ))}
+                  </datalist>
                   <span className="text-muted-foreground text-[10px]">
-                    Preset models optimized for structured diagnostic analysis.
+                    {DEFAULT_MODELS[aiSettings.provider]
+                      ? `Leave empty to use ${DEFAULT_MODELS[aiSettings.provider]}.`
+                      : "As your endpoint calls it."}
                   </span>
                 </div>
               </div>
@@ -327,32 +290,24 @@ export function SettingsView() {
                   <Input
                     id="ai-api-key"
                     type={showApiKey ? "text" : "password"}
-                    placeholder={
-                      aiSettings.provider === "openai"
-                        ? "sk-proj-..."
-                        : aiSettings.provider === "gemini"
-                          ? "AIzaSy..."
-                          : aiSettings.provider === "anthropic"
-                            ? "sk-ant-..."
-                            : "Optional for local endpoints"
-                    }
+                    placeholder={KEY_PLACEHOLDERS[aiSettings.provider]}
+                    autoComplete="off"
                     value={aiSettings.apiKey}
                     onChange={(e) => setAiSettings((prev) => ({ ...prev, apiKey: e.target.value }))}
-                    className="h-8 pr-10 font-mono text-xs"
+                    className="h-8 pr-10 text-xs"
                   />
                   <button
                     type="button"
                     onClick={() => setShowApiKey(!showApiKey)}
                     className="text-muted-foreground hover:text-foreground absolute top-1/2 right-2.5 -translate-y-1/2 cursor-pointer p-0.5"
-                    tabIndex={-1}
                     aria-label={showApiKey ? "Hide API key" : "Show API key"}
                   >
                     {showApiKey ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
                   </button>
                 </div>
                 <span className="text-muted-foreground text-[10px]">
-                  Securely stored in your browser session. If no key is configured, the dashboard automatically utilizes
-                  its built-in Kubernetes heuristics.
+                  Kept until you close this browser tab. It is sent to the provider through the dashboard server, along
+                  with the pod details and logs. Without a key, built-in rules are used.
                 </span>
               </div>
 
@@ -367,10 +322,11 @@ export function SettingsView() {
                     placeholder="http://localhost:11434/v1"
                     value={aiSettings.customEndpoint || ""}
                     onChange={(e) => setAiSettings((prev) => ({ ...prev, customEndpoint: e.target.value }))}
-                    className="h-8 font-mono text-xs"
+                    className="h-8 text-xs"
                   />
                   <span className="text-muted-foreground text-[10px]">
-                    Local or on-premise inference server (Ollama, vLLM, LocalAI, LM Studio).
+                    The dashboard server connects to it, so localhost means the machine or container the dashboard runs
+                    in.
                   </span>
                 </div>
               )}
@@ -381,7 +337,7 @@ export function SettingsView() {
                   variant="outline"
                   size="sm"
                   onClick={handleTestAiConnection}
-                  disabled={testingAi}
+                  disabled={testingAi || !isAiConfigured}
                   className="h-7.5 gap-1.5 text-xs"
                 >
                   <RefreshCw className={`size-3.5 ${testingAi ? "animate-spin" : ""}`} />
@@ -390,9 +346,9 @@ export function SettingsView() {
 
                 <Badge variant="outline" className="text-[10px] gap-1 text-muted-foreground">
                   <span
-                    className={`size-1.5 rounded-full ${aiSettings.apiKey || aiSettings.provider === "custom" ? "bg-emerald-500" : "bg-amber-500"}`}
+                    className={`size-1.5 rounded-full ${isAiConfigured ? "bg-lime-500" : "bg-muted-foreground/50"}`}
                   />
-                  {aiSettings.apiKey || aiSettings.provider === "custom" ? "Key Configured" : "Heuristics Mode Active"}
+                  {isAiConfigured ? "Configured" : "Using built-in rules"}
                 </Badge>
               </div>
             </div>
@@ -403,9 +359,7 @@ export function SettingsView() {
           {/* Docker & Container Registry Section */}
           <div className="flex flex-col gap-4">
             <div className="flex items-center justify-between">
-              <CardTitle className="text-muted-foreground text-xs font-semibold tracking-wider uppercase">
-                Docker & Container Registries
-              </CardTitle>
+              <CardTitle className="text-muted-foreground text-xs font-semibold ">Container Registry</CardTitle>
               <Button
                 variant="outline"
                 size="sm"
@@ -413,42 +367,42 @@ export function SettingsView() {
                 className="h-7 text-xs gap-1.5"
               >
                 <HardDriveDownload className="size-3.5" />
-                {dockerAccount?.isConnected ? "Manage Account" : "Connect Docker Account"}
+                {dockerAccount?.isConnected ? "Manage Account" : "Connect Account"}
               </Button>
             </div>
 
-            <div className="bg-muted/20 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 rounded-xl border p-4">
+            <div className="bg-surface flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 rounded-xl p-4">
               <div className="flex items-start gap-3">
-                <div className="border-blue-500/20 bg-blue-500/10 text-blue-600 rounded-lg border p-2">
+                <div className="rounded-full p-2 bg-foreground/8 text-foreground">
                   <HardDriveDownload className="size-4" />
                 </div>
                 <div>
                   <div className="flex items-center gap-2">
                     <p className="text-xs font-semibold">
-                      {dockerAccount?.isConnected ? `@${dockerAccount.username}` : "Public Docker Hub (Guest)"}
+                      {dockerAccount?.isConnected ? `@${dockerAccount.username}` : "Docker Hub without an account"}
                     </p>
                     <Badge
                       variant="outline"
                       className={`text-[10px] ${
                         dockerAccount?.isConnected
-                          ? "border-emerald-500/30 bg-emerald-500/5 text-emerald-600"
-                          : "border-muted-foreground/30 text-muted-foreground"
+                          ? "border-transparent bg-foreground/8 text-foreground"
+                          : "border-transparent bg-foreground/8 text-muted-foreground"
                       }`}
                     >
-                      {dockerAccount?.isConnected ? "Authenticated" : "Public Only"}
+                      {dockerAccount?.isConnected ? "Connected" : "Public images"}
                     </Badge>
                   </div>
                   <p className="text-muted-foreground text-[11px] mt-0.5">
                     {dockerAccount?.isConnected
-                      ? "Private images can be pulled via automated Kubernetes ImagePullSecrets."
-                      : "Connect a Personal Access Token to search private repos and bypass Docker Hub pull rate limits."}
+                      ? "Image pull secrets can be created from this account when you deploy an image."
+                      : "Connect an account to browse your private repositories and deploy private images."}
                   </p>
                 </div>
               </div>
 
               <div className="flex gap-2 shrink-0">
                 <Button variant="secondary" size="sm" asChild className="h-8 text-xs">
-                  <Link href="/dashboard/registry">Open Registry Hub</Link>
+                  <Link href="/dashboard/registry">Open Registry</Link>
                 </Button>
               </div>
             </div>
@@ -458,32 +412,31 @@ export function SettingsView() {
 
           {/* Cluster Connection Section */}
           <div className="flex flex-col gap-4">
-            <CardTitle className="text-muted-foreground text-xs font-semibold tracking-wider uppercase">
-              Cluster Connection
-            </CardTitle>
+            <CardTitle className="text-muted-foreground text-xs font-semibold ">Cluster Connection</CardTitle>
+            <LoadError error={error} onRetry={refresh} retrying={refreshing} />
             <div className="grid gap-3 md:grid-cols-2">
-              <div className="bg-muted/20 flex items-start gap-3 rounded-xl border p-3">
-                <div className="border-primary/20 bg-primary/10 text-primary rounded-lg border p-2">
+              <div className="bg-surface flex items-start gap-3 rounded-xl p-3">
+                <div className="text-primary rounded-xl p-2 bg-surface">
                   <Server className="size-4" />
                 </div>
                 <div className="min-w-0">
                   <p className="text-xs font-semibold">Active context</p>
-                  <p className="text-muted-foreground truncate font-mono text-[11px]">
-                    {currentContext || "loading..."}
-                  </p>
-                  <Badge variant="outline" className="mt-1.5 gap-1 border-emerald-500/30 bg-emerald-500/5 text-[10px]">
-                    <span className="size-1.5 animate-pulse rounded-full bg-emerald-500" />
-                    Connected
+                  <p className="text-muted-foreground truncate text-[11px]">{currentContext || "-"}</p>
+                  <Badge variant="outline" className="mt-1.5 gap-1 text-[10px]">
+                    <span
+                      className={`size-1.5 rounded-full ${error ? "bg-destructive" : clusterInfo ? "bg-lime-500" : "bg-muted-foreground/40"}`}
+                    />
+                    {error ? "Not reachable" : clusterInfo ? "Connected" : "Connecting"}
                   </Badge>
                 </div>
               </div>
-              <div className="bg-muted/20 flex items-start gap-3 rounded-xl border p-3">
-                <div className="bg-muted text-foreground rounded-lg border p-2">
+              <div className="bg-surface flex items-start gap-3 rounded-xl p-3">
+                <div className="text-foreground rounded-xl p-2 bg-surface">
                   <Info className="size-4" />
                 </div>
                 <div className="min-w-0">
                   <p className="text-xs font-semibold">Cluster info</p>
-                  <p className="text-muted-foreground font-mono text-[11px]">
+                  <p className="text-muted-foreground text-[11px]">
                     Kubernetes {clusterInfo?.version ?? "-"} • {clusterInfo?.nodes ?? "-"} nodes •{" "}
                     {clusterInfo?.namespaces ?? "-"} namespaces
                   </p>
@@ -494,8 +447,7 @@ export function SettingsView() {
               </div>
             </div>
             <p className="text-muted-foreground text-[11px]">
-              Switch the active cluster from the context selector in the top header. Theme, layout and sidebar
-              preferences live in the toolbar as well.
+              Switch clusters with the context selector in the header. Theme and layout have their own controls there.
             </p>
           </div>
         </CardContent>

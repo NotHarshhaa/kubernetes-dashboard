@@ -1,15 +1,11 @@
-import { NextResponse } from "next/server";
+import { type NextRequest, NextResponse } from "next/server";
+import { errorResponse } from "@/lib/k8s-client";
+import { runSecurityScan } from "@/lib/security-scan";
 
-import { k8sStore } from "@/lib/k8s-store";
-
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
-    const report = k8sStore.getSecurityReport();
-    return NextResponse.json(report);
+    return NextResponse.json(await runSecurityScan(request));
   } catch (error) {
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Failed to fetch security report" },
-      { status: 500 },
-    );
+    return errorResponse(error);
   }
 }

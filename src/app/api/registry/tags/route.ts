@@ -1,91 +1,62 @@
 import { type NextRequest, NextResponse } from "next/server";
 
 import type { DockerImageTag } from "@/lib/docker-registry";
+import { errorResponse, RequestError } from "@/lib/k8s-client";
+
+interface HubTag {
+  name: string;
+  full_size?: number;
+  digest?: string;
+  last_updated?: string;
+  images?: { architecture?: string; os?: string; size?: number }[];
+}
+
+// Attestation manifests are listed as platform "unknown".
+const unique = (values: (string | undefined)[] = []): string[] => [
+  ...new Set(values.filter((v): v is string => Boolean(v) && v !== "unknown")),
+];
 
 export async function GET(request: NextRequest) {
-  const { searchParams } = new URL(request.url);
-  const image = searchParams.get("image")?.trim() || "";
-
-  if (!image) {
-    return NextResponse.json({ error: "Missing image parameter" }, { status: 400 });
-  }
-
-  // Normalize image name for Docker Hub repository API
-  let namespace = "library";
-  let repo = image;
-  if (image.includes("/")) {
-    const parts = image.split("/");
-    namespace = parts[0];
-    repo = parts.slice(1).join("/");
-  }
-
+  const image = request.nextUrl.searchParams.get("image")?.trim() ?? "";
+  const token = request.headers.get("x-docker-token");
+  const username = request.headers.get("x-docker-username");
   try {
-    const url = `https://hub.docker.com/v2/repositories/${encodeURIComponent(namespace)}/${encodeURIComponent(repo)}/tags/?page_size=20`;
-    const response = await fetch(url, {
-      headers: { Accept: "application/json" },
-      next: { revalidate: 300 },
-    });
+    if (!image) throw new RequestError("image is required");
+    const [first, ...rest] = image.split("/");
+    const [namespace, repository] = rest.length > 0 ? [first, rest.join("/")] : ["library", image];
+    const ownToken = username?.toLowerCase() === namespace.toLowerCase() ? token : null;
 
-    if (response.ok) {
-      const data = await response.json();
-      const tags: DockerImageTag[] = (data.results || []).map(
-        (t: {
-          name: string;
-          full_size?: number;
-          digest?: string;
-          last_updated?: string;
-          images?: { architecture?: string; os?: string; size?: number }[];
-        }) => {
-          const archs = Array.from(
-            new Set((t.images || []).map((img) => img.architecture).filter(Boolean)),
-          ) as string[];
-          const osList = Array.from(new Set((t.images || []).map((img) => img.os).filter(Boolean))) as string[];
-          const size = t.full_size || t.images?.[0]?.size || 0;
-
-          return {
-            name: t.name,
-            size,
-            digest: t.digest || "",
-            lastUpdated: t.last_updated || new Date().toISOString(),
-            architectures: archs.length > 0 ? archs : ["amd64"],
-            os: osList.length > 0 ? osList : ["linux"],
-          };
+    let response: Response;
+    try {
+      response = await fetch(
+        `https://hub.docker.com/v2/repositories/${encodeURIComponent(namespace)}/${encodeURIComponent(repository)}/tags/?page_size=50`,
+        {
+          headers: { Accept: "application/json", ...(ownToken ? { Authorization: `Bearer ${ownToken}` } : {}) },
+          signal: AbortSignal.timeout(10_000),
+          ...(ownToken ? { cache: "no-store" as const } : { next: { revalidate: 300 } }),
         },
       );
-
-      return NextResponse.json({ image, tags, total: data.count || tags.length });
+    } catch {
+      throw new RequestError("Could not reach Docker Hub to list tags", 502);
     }
-  } catch {
-    // Fall through to fallback tags
+    if (response.status === 404) throw new RequestError(`${image} was not found on Docker Hub`, 404);
+    if (!response.ok) throw new RequestError(`Docker Hub returned HTTP ${response.status}`, 502);
+
+    const data = (await response.json()) as { count?: number; results?: HubTag[] };
+    // Signatures and attestations are stored as tags too, but cannot be run.
+    const runnable = (data.results ?? []).filter((tag) => !/^sha256-[0-9a-f]{64}/.test(tag.name));
+    const tags = runnable.map(
+      (tag): DockerImageTag => ({
+        name: tag.name,
+        size: tag.full_size || tag.images?.[0]?.size || 0,
+        digest: tag.digest ?? "",
+        lastUpdated: tag.last_updated ?? "",
+        architectures: unique(tag.images?.map((i) => i.architecture)),
+        os: unique(tag.images?.map((i) => i.os)),
+      }),
+    );
+    return NextResponse.json({ image, tags, total: data.count ?? tags.length });
+  } catch (error) {
+    return errorResponse(error);
   }
-
-  // Fallback tags if API is unreachable
-  const fallbackTags: DockerImageTag[] = [
-    {
-      name: "latest",
-      size: 55 * 1024 * 1024,
-      digest: "sha256:fallback-latest",
-      lastUpdated: new Date().toISOString(),
-      architectures: ["amd64", "arm64"],
-      os: ["linux"],
-    },
-    {
-      name: "alpine",
-      size: 15 * 1024 * 1024,
-      digest: "sha256:fallback-alpine",
-      lastUpdated: new Date().toISOString(),
-      architectures: ["amd64", "arm64"],
-      os: ["linux"],
-    },
-    {
-      name: "slim",
-      size: 35 * 1024 * 1024,
-      digest: "sha256:fallback-slim",
-      lastUpdated: new Date().toISOString(),
-      architectures: ["amd64", "arm64"],
-      os: ["linux"],
-    },
-  ];
-
-  return NextResponse.json({ image, tags: fallbackTags, total: fallbackTags.length, source: "fallback" });
 }

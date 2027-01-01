@@ -17,7 +17,13 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { apiClient } from "@/lib/api-client";
-import { clearStoredDockerAccount, type DockerAccount, saveStoredDockerAccount } from "@/lib/docker-registry";
+import {
+  clearStoredDockerAccount,
+  DOCKER_HUB_REGISTRY,
+  type DockerAccount,
+  isDockerHub,
+  saveStoredDockerAccount,
+} from "@/lib/docker-registry";
 
 interface DockerAccountDialogProps {
   open: boolean;
@@ -28,37 +34,39 @@ interface DockerAccountDialogProps {
 
 export function DockerAccountDialog({ open, onOpenChange, account, onAccountChange }: DockerAccountDialogProps) {
   const [username, setUsername] = useState(account?.username || "");
-  const [tokenOrPassword, setTokenOrPassword] = useState(account?.token || "");
-  const [registryUrl, setRegistryUrl] = useState(account?.registryUrl || "https://index.docker.io/v1/");
+  const [tokenOrPassword, setTokenOrPassword] = useState("");
+  const [registryUrl, setRegistryUrl] = useState(account?.registryUrl || DOCKER_HUB_REGISTRY);
   const [loading, setLoading] = useState(false);
 
   const handleConnect = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!username.trim() || !tokenOrPassword.trim()) {
-      toast.error("Please enter your Docker Hub username and access token.");
+      toast.error("Enter a username and an access token");
       return;
     }
 
     setLoading(true);
     try {
-      const res = await apiClient.authenticateDockerRegistry(username, tokenOrPassword, registryUrl);
-      if (res.success) {
-        const newAccount: DockerAccount = {
-          username: res.username || username,
-          token: res.token || tokenOrPassword,
-          registryUrl: res.registryUrl || registryUrl,
-          isConnected: true,
-          connectedAt: res.connectedAt || new Date().toISOString(),
-        };
-        saveStoredDockerAccount(newAccount);
-        onAccountChange(newAccount);
-        toast.success(res.message);
-        onOpenChange(false);
-      } else {
-        toast.error(res.message);
-      }
+      const res = await apiClient.authenticateDockerRegistry(
+        username.trim(),
+        tokenOrPassword.trim(),
+        registryUrl.trim(),
+      );
+      const newAccount: DockerAccount = {
+        username: res.username,
+        token: res.token,
+        pullToken: tokenOrPassword.trim(),
+        registryUrl: res.registryUrl,
+        isConnected: true,
+        connectedAt: res.connectedAt,
+      };
+      saveStoredDockerAccount(newAccount);
+      onAccountChange(newAccount);
+      setTokenOrPassword("");
+      toast.success(res.message);
+      onOpenChange(false);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to authenticate with Docker Hub");
+      toast.error(err instanceof Error ? err.message : "Could not connect the account");
     } finally {
       setLoading(false);
     }
@@ -75,16 +83,16 @@ export function DockerAccountDialog({ open, onOpenChange, account, onAccountChan
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <div className="flex items-center gap-2">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 text-primary">
+            <div className="rounded-full flex h-9 w-9 items-center justify-center text-primary bg-foreground/8">
               <ShieldCheck className="h-5 w-5" />
             </div>
             <div>
-              <DialogTitle>Docker & Registry Account</DialogTitle>
+              <DialogTitle>Registry account</DialogTitle>
               <DialogDescription>
-                Connect your Docker Hub account to search private repositories and pull images with ImagePullSecrets.
+                Browse your private repositories and let the cluster pull your private images.
               </DialogDescription>
             </div>
           </div>
@@ -92,10 +100,10 @@ export function DockerAccountDialog({ open, onOpenChange, account, onAccountChan
 
         {account?.isConnected ? (
           <div className="space-y-4 py-2">
-            <div className="rounded-lg border bg-muted/40 p-4">
+            <div className="rounded-xl p-4 bg-foreground/5">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-3">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-full bg-blue-500/10 text-blue-600 font-semibold">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-full font-semibold border-transparent bg-foreground/8 text-foreground">
                     {account.username.slice(0, 2).toUpperCase()}
                   </div>
                   <div>
@@ -103,7 +111,7 @@ export function DockerAccountDialog({ open, onOpenChange, account, onAccountChan
                       <span className="font-semibold text-sm">@{account.username}</span>
                       <Badge
                         variant="outline"
-                        className="text-[10px] bg-green-500/10 text-green-600 border-green-500/20"
+                        className="text-[10px] border-transparent bg-foreground/8 text-foreground"
                       >
                         <Check className="mr-1 h-3 w-3" /> Connected
                       </Badge>
@@ -120,8 +128,12 @@ export function DockerAccountDialog({ open, onOpenChange, account, onAccountChan
             </div>
 
             <div className="text-xs text-muted-foreground space-y-1">
-              <p>• Your Kubernetes cluster can now pull private images using automated secret injection.</p>
-              <p>• You can filter and view your personal repositories under &quot;My Repositories&quot;.</p>
+              <p>When you deploy an image, its pull secret can be created from this account.</p>
+              {isDockerHub(account.registryUrl) ? (
+                <p>Your own images are listed under &quot;My Repositories&quot;.</p>
+              ) : (
+                <p>The repositories of this registry cannot be browsed here. Use &quot;Deploy by name&quot;.</p>
+              )}
             </div>
 
             <DialogFooter className="sm:justify-between">
@@ -129,7 +141,7 @@ export function DockerAccountDialog({ open, onOpenChange, account, onAccountChan
                 Close
               </Button>
               <Button type="button" variant="destructive" onClick={handleDisconnect}>
-                <LogOut className="mr-2 h-4 w-4" /> Disconnect Account
+                <LogOut className="mr-2 h-4 w-4" /> Disconnect
               </Button>
             </DialogFooter>
           </div>
@@ -137,7 +149,7 @@ export function DockerAccountDialog({ open, onOpenChange, account, onAccountChan
           <form onSubmit={handleConnect} className="space-y-4 py-2">
             <div className="space-y-2">
               <Label htmlFor="docker-username" className="text-xs font-medium">
-                Docker Hub Username
+                Username
               </Label>
               <div className="relative">
                 <User className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
@@ -155,7 +167,7 @@ export function DockerAccountDialog({ open, onOpenChange, account, onAccountChan
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <Label htmlFor="docker-token" className="text-xs font-medium">
-                  Personal Access Token (or Password)
+                  Access token
                 </Label>
                 <a
                   href="https://app.docker.com/settings/personal-access-tokens"
@@ -179,14 +191,13 @@ export function DockerAccountDialog({ open, onOpenChange, account, onAccountChan
                 />
               </div>
               <p className="text-[11px] text-muted-foreground">
-                We recommend creating a Personal Access Token with &quot;Read-only&quot; or &quot;Public Read&quot;
-                scope on Docker Hub.
+                A read-only token is enough. It is kept until you close the browser tab.
               </p>
             </div>
 
             <div className="space-y-2">
               <Label htmlFor="registry-url" className="text-xs font-medium">
-                Registry Endpoint
+                Registry address
               </Label>
               <Input
                 id="registry-url"
@@ -197,7 +208,7 @@ export function DockerAccountDialog({ open, onOpenChange, account, onAccountChan
               />
             </div>
 
-            <DialogFooter className="gap-2 sm:gap-0 pt-2">
+            <DialogFooter className="pt-2">
               <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
                 Cancel
               </Button>
@@ -208,7 +219,7 @@ export function DockerAccountDialog({ open, onOpenChange, account, onAccountChan
                   </>
                 ) : (
                   <>
-                    <Check className="mr-2 h-4 w-4" /> Connect Docker Account
+                    <Check className="mr-2 h-4 w-4" /> Connect
                   </>
                 )}
               </Button>

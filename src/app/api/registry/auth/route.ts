@@ -1,98 +1,59 @@
 import { type NextRequest, NextResponse } from "next/server";
 
+import { DOCKER_HUB_REGISTRY, isDockerHub } from "@/lib/docker-registry";
+import { errorResponse, RequestError } from "@/lib/k8s-client";
+
+interface AuthRequest {
+  username?: string;
+  tokenOrPassword?: string;
+  registryUrl?: string;
+}
+
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
-    const { username, tokenOrPassword, registryUrl = "https://index.docker.io/v1/" } = body;
+    const body = (await request.json().catch(() => ({}))) as AuthRequest;
+    const username = body.username?.trim();
+    const secret = body.tokenOrPassword?.trim();
+    const registryUrl = body.registryUrl?.trim() || DOCKER_HUB_REGISTRY;
+    if (!username || !secret) throw new RequestError("Username and access token are required");
 
-    if (!username || !tokenOrPassword) {
-      return NextResponse.json(
-        { success: false, message: "Username and Access Token/Password are required." },
-        { status: 400 },
-      );
+    const connectedAt = new Date().toISOString();
+    if (!isDockerHub(registryUrl)) {
+      // Not contacted from here: the cluster's nodes are what pulls from it.
+      return NextResponse.json({
+        success: true,
+        message: `Credentials for ${registryUrl} saved for this session. They are checked when a node first pulls an image.`,
+        username,
+        registryUrl,
+        connectedAt,
+      });
     }
 
-    // Validate whether target registry is Docker Hub using proper URL parsing
-    let isDockerHub = false;
+    let response: Response;
     try {
-      const parsedUrl = new URL(registryUrl);
-      const host = parsedUrl.hostname.toLowerCase();
-      isDockerHub =
-        host === "docker.io" ||
-        host === "index.docker.io" ||
-        host === "registry-1.docker.io" ||
-        host === "docker.com" ||
-        host === "hub.docker.com" ||
-        host.endsWith(".docker.io") ||
-        host.endsWith(".docker.com");
+      response = await fetch("https://hub.docker.com/v2/users/login/", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ username, password: secret }),
+        signal: AbortSignal.timeout(15_000),
+      });
     } catch {
-      isDockerHub = false;
+      throw new RequestError("Could not reach Docker Hub. Check the network connection of the dashboard.", 502);
     }
-
-    if (isDockerHub) {
-      try {
-        const response = await fetch("https://hub.docker.com/v2/users/login/", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Accept: "application/json",
-          },
-          body: JSON.stringify({
-            username: username.trim(),
-            password: tokenOrPassword.trim(),
-          }),
-        });
-
-        if (response.ok) {
-          const data = await response.json();
-          return NextResponse.json({
-            success: true,
-            message: `Successfully connected to Docker Hub as @${username}`,
-            token: data.token,
-            username,
-            registryUrl: "https://index.docker.io/v1/",
-            connectedAt: new Date().toISOString(),
-          });
-        }
-
-        const errorData = await response.json().catch(() => ({}));
-        return NextResponse.json(
-          {
-            success: false,
-            message:
-              errorData.message ||
-              errorData.detail ||
-              "Authentication failed. Please verify your Docker Hub username or Personal Access Token.",
-          },
-          { status: 401 },
-        );
-      } catch (err) {
-        return NextResponse.json(
-          {
-            success: false,
-            message: `Network error connecting to Docker Hub: ${err instanceof Error ? err.message : "Unknown error"}`,
-          },
-          { status: 502 },
-        );
-      }
+    const data = (await response.json().catch(() => ({}))) as { token?: string; message?: string; detail?: string };
+    if (!response.ok || !data.token) {
+      const reason = data.message || data.detail || "Check your username and personal access token.";
+      throw new RequestError(`Docker Hub rejected the sign-in: ${reason}`, 401);
     }
-
-    // Custom registry validation (e.g. ghcr.io, quay.io)
     return NextResponse.json({
       success: true,
-      message: `Registry profile configured for ${registryUrl} as ${username}`,
-      token: Buffer.from(`${username}:${tokenOrPassword}`).toString("base64"),
+      message: `Connected to Docker Hub as ${username}`,
+      token: data.token,
       username,
-      registryUrl,
-      connectedAt: new Date().toISOString(),
+      registryUrl: DOCKER_HUB_REGISTRY,
+      connectedAt,
     });
   } catch (error) {
-    return NextResponse.json(
-      {
-        success: false,
-        message: error instanceof Error ? error.message : "Internal server error",
-      },
-      { status: 500 },
-    );
+    return errorResponse(error);
   }
 }

@@ -2,11 +2,6 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
-/* Theme preset styles: these override CSS variables based on the selected data-theme-preset */
-@import "../styles/presets/brutalist.css";
-@import "../styles/presets/soft-pop.css";
-@import "../styles/presets/tangerine.css";
-
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
@@ -40,6 +35,9 @@
   --color-chart-3: var(--chart-3);
   --color-chart-4: var(--chart-4);
   --color-chart-5: var(--chart-5);
+  --color-surface: var(--surface);
+  --color-highlight: var(--highlight);
+  --color-highlight-foreground: var(--highlight-foreground);
   --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar-primary: var(--sidebar-primary);
@@ -52,26 +50,24 @@
   --font-sans: var(--font-sans);
 }
 
-/* Default theme styles (used when no data-theme-preset is set or when 'default' is selected).
-These serve as the fallback; there is no separate default.css file. */
 :root {
-  --radius: 0.625rem;
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
+  --radius: 1rem;
+  --card: var(--color-stone-100);
+  --card-foreground: var(--color-neutral-900);
+  --popover: var(--color-white);
+  --popover-foreground: var(--color-neutral-900);
+  --primary: var(--color-neutral-900);
+  --primary-foreground: var(--color-white);
+  --secondary: var(--color-white);
+  --secondary-foreground: var(--color-neutral-900);
+  --muted: var(--color-stone-200);
+  --muted-foreground: var(--color-stone-600);
+  --accent: var(--color-stone-200);
+  --accent-foreground: var(--color-neutral-900);
   --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
+  --border: var(--color-stone-300);
+  --input: var(--color-stone-300);
+  --ring: var(--color-stone-500);
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
   --chart-3: oklch(0.439 0 0);
@@ -86,28 +82,33 @@ These serve as the fallback; there is no separate default.css file. */
   --sidebar-border: oklch(0.922 0 0);
   --sidebar-ring: oklch(0.708 0 0);
 
+  /* Panels inside a card, and the color that marks what needs attention. */
+  --surface: var(--popover);
+  --highlight: var(--color-lime-300);
+  --highlight-foreground: var(--color-neutral-900);
+
   /* fonts */
   --font-sans: var(--font-geist);
   --font-mono: var(--font-geist-mono);
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
+  --background: var(--color-stone-200);
+  --foreground: var(--color-neutral-900);
 }
 
 .dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
+  --background: var(--color-neutral-950);
+  --foreground: var(--color-neutral-50);
+  --card: var(--color-neutral-900);
+  --card-foreground: var(--color-neutral-50);
+  --popover: var(--color-neutral-800);
+  --popover-foreground: var(--color-neutral-50);
+  --primary: var(--color-neutral-50);
+  --primary-foreground: var(--color-neutral-900);
+  --secondary: var(--color-neutral-800);
+  --secondary-foreground: var(--color-neutral-50);
+  --muted: var(--color-neutral-800);
+  --muted-foreground: var(--color-neutral-400);
+  --accent: var(--color-neutral-700);
+  --accent-foreground: var(--color-neutral-50);
   --destructive: oklch(0.704 0.191 22.216);
   --border: oklch(1 0 0 / 10%);
   --input: oklch(1 0 0 / 15%);
@@ -127,6 +128,15 @@ These serve as the fallback; there is no separate default.css file. */
   --sidebar-ring: oklch(0.556 0 0);
 }
 
+/* Diagonal lines for the part of a bar that is free, missing or finished. */
+@utility hatch {
+  background-image: repeating-linear-gradient(
+    135deg,
+    color-mix(in oklab, var(--muted-foreground) 55%, transparent) 0 1px,
+    transparent 1px 5px
+  );
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;
@@ -141,100 +151,195 @@ These serve as the fallback; there is no separate default.css file. */
   }
 }
 
-@layer utilities {
-  [data-theme-preset]:not([data-theme-preset="default"]) .shadow-2xs {
-    box-shadow: var(--shadow-2xs);
-  }
+/* Component shapes shared by every screen, including menus and dialogs that render outside the page.
+They live here because the files in components/ui stay as shadcn generates them. Not in a layer, so they win over
+the utilities inside those files. The bg-* and border-* selectors match only while a component keeps its default
+look: a color passed through className replaces that utility and stays in charge. */
+:root {
+  --radius-pill: calc(var(--radius) * 99);
+  --field: var(--surface);
+  --toast-icon: var(--color-lime-300);
+}
 
-  [data-theme-preset]:not([data-theme-preset="default"]) .shadow-xs {
-    box-shadow: var(--shadow-xs);
-  }
+.dark {
+  --toast-icon: var(--color-lime-600);
+}
 
-  [data-theme-preset]:not([data-theme-preset="default"]) .shadow-sm {
-    box-shadow: var(--shadow-sm);
-  }
+/* Fields need their own tone where the panel behind them already has the surface color. */
+.bg-surface,
+[data-slot="dialog-content"],
+[data-slot="alert-dialog-content"],
+[data-slot="sheet-content"],
+[data-slot="popover-content"] {
+  --field: color-mix(in oklab, var(--foreground) 6%, transparent);
+}
 
-  [data-theme-preset]:not([data-theme-preset="default"]) .shadow {
-    box-shadow: var(--shadow);
-  }
+[data-slot="button"],
+[data-slot="alert-dialog-action"],
+[data-slot="alert-dialog-cancel"],
+[data-slot="input"],
+[data-slot="input-group"],
+[data-slot="select-trigger"],
+[data-slot="select-item"],
+[data-slot="dropdown-menu-item"],
+[data-slot="dropdown-menu-checkbox-item"],
+[data-slot="dropdown-menu-radio-item"],
+[data-slot="dropdown-menu-sub-trigger"],
+[data-slot="command-item"][data-slot],
+[data-slot="tooltip-content"],
+[data-slot="toggle-group"],
+[data-slot="toggle-group-item"],
+kbd {
+  border-radius: var(--radius-pill);
+}
 
-  [data-theme-preset]:not([data-theme-preset="default"]) .shadow-md {
-    box-shadow: var(--shadow-md);
-  }
+[data-slot="input-group"] {
+  border-radius: var(--radius-pill) !important;
+}
 
-  [data-theme-preset]:not([data-theme-preset="default"]) .shadow-lg {
-    box-shadow: var(--shadow-lg);
-  }
+[data-slot="input"].bg-transparent,
+[data-slot="textarea"].bg-transparent,
+[data-slot="select-trigger"].bg-transparent,
+[data-slot="button"][data-variant="outline"].bg-background {
+  background-color: var(--field);
+}
 
-  [data-theme-preset]:not([data-theme-preset="default"]) .shadow-xl {
-    box-shadow: var(--shadow-xl);
-  }
+[data-slot="input"]:not(:focus-visible, [aria-invalid="true"]),
+[data-slot="textarea"]:not(:focus-visible, [aria-invalid="true"]),
+[data-slot="select-trigger"]:not(:focus-visible, [aria-invalid="true"]),
+[data-slot="button"][data-variant="outline"]:not(:focus-visible) {
+  border-color: transparent;
+}
 
-  [data-theme-preset]:not([data-theme-preset="default"]) .shadow-2xl {
-    box-shadow: var(--shadow-2xl);
-  }
+[data-slot="input"]:not([class*="pl-"], [class*="pr-"]),
+[data-slot="select-trigger"] {
+  padding-inline: 0.875rem;
+}
 
-  html[data-font="inter"] body {
-    --font-sans: var(--font-inter);
-  }
-  html[data-font="notoSans"] body {
-    --font-sans: var(--font-noto-sans);
-  }
-  html[data-font="nunitoSans"] body {
-    --font-sans: var(--font-nunito-sans);
-  }
-  html[data-font="figtree"] body {
-    --font-sans: var(--font-figtree);
-  }
-  html[data-font="roboto"] body {
-    --font-sans: var(--font-roboto);
-  }
-  html[data-font="geist"] body {
-    --font-sans: var(--font-geist);
-  }
-  html[data-font="raleway"] body {
-    --font-sans: var(--font-raleway);
-  }
-  html[data-font="dmSans"] body {
-    --font-sans: var(--font-dm-sans);
-  }
-  html[data-font="publicSans"] body {
-    --font-sans: var(--font-public-sans);
-  }
-  html[data-font="outfit"] body {
-    --font-sans: var(--font-outfit);
-  }
-  html[data-font="geistMono"] body {
-    --font-sans: var(--font-geist-mono);
-  }
-  html[data-font="geistPixelSquare"] body {
-    --font-sans: var(--font-geist-pixel-square);
-  }
-  html[data-font="jetBrainsMono"] body {
-    --font-sans: var(--font-jetbrains-mono);
-  }
-  html[data-font="geistSerif"] body {
-    --font-sans: var(--font-geist-serif);
-  }
-  html[data-font="notoSerif"] body {
-    --font-sans: var(--font-noto-serif);
-  }
-  html[data-font="robotoSlab"] body {
-    --font-sans: var(--font-roboto-slab);
-  }
-  html[data-font="merriweather"] body {
-    --font-sans: var(--font-merriweather);
-  }
-  html[data-font="lora"] body {
-    --font-sans: var(--font-lora);
-  }
-  html[data-font="playfairDisplay"] body {
-    --font-sans: var(--font-playfair-display);
-  }
+[data-slot="button"][data-variant="outline"].bg-background:hover,
+[data-slot="select-trigger"].bg-transparent:hover {
+  background-color: color-mix(in oklab, var(--foreground) 10%, transparent);
+}
 
-  html body:has([data-landing-page]) {
-    --font-sans: var(--font-geist);
-  }
+[data-slot="badge"].border-border {
+  border-color: transparent;
+  background-color: color-mix(in oklab, var(--foreground) 7%, transparent);
+}
+
+[data-slot="badge"][data-variant="destructive"] {
+  background-color: var(--highlight);
+  color: var(--highlight-foreground);
+}
+
+[data-slot="dropdown-menu-content"],
+[data-slot="dropdown-menu-sub-content"],
+[data-slot="select-content"] {
+  border-radius: var(--radius-xl);
+  padding: 0.375rem;
+}
+
+[data-slot="popover-content"] {
+  border-radius: var(--radius-xl);
+  padding: 1rem;
+}
+
+[data-slot="toggle-group"] {
+  background-color: color-mix(in oklab, var(--foreground) 6%, transparent);
+}
+
+[data-slot="toggle-group-item"] {
+  border-color: transparent;
+}
+
+[data-slot="dropdown-menu-item"],
+[data-slot="dropdown-menu-checkbox-item"],
+[data-slot="dropdown-menu-radio-item"],
+[data-slot="dropdown-menu-sub-trigger"],
+[data-slot="select-item"] {
+  padding-block: 0.375rem;
+  padding-left: 0.75rem;
+}
+
+[data-slot="dropdown-menu-item"]:not([data-variant="destructive"]):focus,
+[data-slot="dropdown-menu-checkbox-item"]:focus,
+[data-slot="dropdown-menu-radio-item"]:focus,
+[data-slot="select-item"]:focus,
+[data-slot="command-item"][data-selected="true"] {
+  background-color: color-mix(in oklab, var(--foreground) 8%, transparent);
+}
+
+[data-slot="dropdown-menu-label"],
+[data-slot="select-label"] {
+  padding-inline: 0.75rem;
+}
+
+[data-slot="dialog-content"],
+[data-slot="alert-dialog-content"] {
+  border-radius: var(--radius-2xl);
+}
+
+[data-slot="dialog-title"],
+[data-slot="alert-dialog-title"] {
+  font-weight: 400;
+  font-size: var(--text-xl);
+  letter-spacing: var(--tracking-tight);
+}
+
+[data-slot="dialog-footer"],
+[data-slot="alert-dialog-footer"] {
+  border-top-width: 0;
+  background-color: transparent;
+  padding-top: 0;
+}
+
+[data-slot="card-footer"] {
+  border-top-width: 0;
+  background-color: transparent;
+}
+
+[data-slot="tabs-list"][data-variant="default"] {
+  border-radius: var(--radius-pill);
+}
+
+[data-slot="tabs-trigger"] {
+  border-radius: var(--radius-pill);
+}
+
+[data-slot="tabs-list"][data-variant="default"] > [data-slot="tabs-trigger"][data-state="active"],
+[data-slot="toggle-group-item"][data-state="on"] {
+  border-color: transparent;
+  background-color: var(--primary);
+  color: var(--primary-foreground);
+}
+
+/* Toasts are black pills with a lime icon, like the main buttons. */
+[data-sonner-toaster] [data-sonner-toast].cn-toast {
+  border-color: transparent;
+  border-radius: var(--radius-xl);
+  background-color: var(--primary);
+  color: var(--primary-foreground);
+}
+
+[data-sonner-toaster] [data-sonner-toast].cn-toast [data-icon] {
+  color: var(--toast-icon);
+}
+
+[data-sonner-toaster] [data-sonner-toast].cn-toast [data-description] {
+  color: inherit;
+  opacity: 0.75;
+}
+
+[data-slot="table-head"] {
+  color: var(--muted-foreground);
+  font-weight: 400;
+}
+
+[data-slot="table-row"] {
+  border-color: color-mix(in oklab, var(--foreground) 8%, transparent);
+}
+
+[data-slot="checkbox"] {
+  border-radius: min(var(--radius), 6px);
 }
 
 html {

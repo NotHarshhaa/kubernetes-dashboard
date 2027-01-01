@@ -1,40 +1,36 @@
-// FinOps & Kubernetes Cost Optimization Engine
+// Cost model for the FinOps screen: prices cluster capacity and finds reservations that are not used.
+
+import {
+  bytesToGib,
+  formatBytes,
+  formatCores,
+  parseBytes,
+  parseCpu,
+  toCpuQuantity,
+  toMemoryQuantity,
+} from "./k8s-format";
+import type { Node, PersistentVolume, PersistentVolumeClaim, Pod } from "./k8s-store";
 
 export type CloudProvider = "aws" | "gcp" | "azure" | "custom";
 
 export interface PricingRates {
   cpuHourly: number; // $ per vCPU hour
-  memoryHourlyGb: number; // $ per GB hour
-  storageMonthlyGb: number; // $ per GB month (e.g. EBS gp3)
+  memoryHourlyGb: number; // $ per GiB hour
+  storageMonthlyGb: number; // $ per GiB month
   gpuHourly: number; // $ per GPU hour
 }
 
+/** Blended on-demand list-price estimates. Discounts and the exact instance types are not known here. */
 export const CLOUD_PRICING_PROFILES: Record<CloudProvider, PricingRates> = {
-  aws: {
-    cpuHourly: 0.04048, // c6i/m6i standard compute (~$29.15/mo per core)
-    memoryHourlyGb: 0.00543, // ~$3.91/mo per GB
-    storageMonthlyGb: 0.08, // AWS EBS gp3
-    gpuHourly: 1.85, // AWS g5.xlarge / A10G
-  },
-  gcp: {
-    cpuHourly: 0.0316, // n2-standard
-    memoryHourlyGb: 0.0042, // n2 RAM
-    storageMonthlyGb: 0.08, // GCP pd-balanced
-    gpuHourly: 1.78, // NVIDIA L4 / T4
-  },
-  azure: {
-    cpuHourly: 0.038, // D-series v5
-    memoryHourlyGb: 0.0051, // Azure RAM
-    storageMonthlyGb: 0.085, // Azure Premium SSD
-    gpuHourly: 1.9, // NC-series
-  },
-  custom: {
-    cpuHourly: 0.035,
-    memoryHourlyGb: 0.0045,
-    storageMonthlyGb: 0.07,
-    gpuHourly: 1.5,
-  },
+  aws: { cpuHourly: 0.04048, memoryHourlyGb: 0.00543, storageMonthlyGb: 0.08, gpuHourly: 1.85 },
+  gcp: { cpuHourly: 0.0316, memoryHourlyGb: 0.0042, storageMonthlyGb: 0.08, gpuHourly: 1.78 },
+  azure: { cpuHourly: 0.038, memoryHourlyGb: 0.0051, storageMonthlyGb: 0.085, gpuHourly: 1.9 },
+  custom: { cpuHourly: 0.035, memoryHourlyGb: 0.0045, storageMonthlyGb: 0.07, gpuHourly: 1.5 },
 };
+
+const HOURS_PER_MONTH = 720;
+const DAYS_PER_MONTH = 30;
+const FORECAST_DAYS = 14;
 
 export interface NamespaceCost {
   namespace: string;
@@ -44,7 +40,8 @@ export interface NamespaceCost {
   memoryCost: number;
   storageCost: number;
   gpuCost: number;
-  efficiencyScore: number;
+  /** Share of requested CPU and memory in use; absent without metrics-server. */
+  efficiencyScore?: number;
   podCount: number;
 }
 
@@ -55,12 +52,7 @@ export interface CostBreakdownItem {
   color: string;
 }
 
-export type RecommendationType =
-  | "RIGHTSIZE_DEPLOYMENT"
-  | "ORPHANED_PVC"
-  | "NODE_CONSOLIDATION"
-  | "IDLE_GPU"
-  | "STORAGE_CLASS_OPTIMIZATION";
+export type RecommendationType = "RIGHTSIZE_WORKLOAD" | "ORPHANED_STORAGE" | "NODE_CONSOLIDATION" | "IDLE_GPU";
 
 export interface CostRecommendation {
   id: string;
@@ -76,19 +68,23 @@ export interface CostRecommendation {
   projectedMonthlyCost: number;
   monthlySavings: number;
   impactLevel: "LOW" | "MEDIUM" | "HIGH";
-  risk: "SAFE" | "NEEDS_REVIEW";
   remediationCommand: string;
+  /** New requests for a right-sizing recommendation. */
+  patch?: { container: string; cpu: string; memory: string };
 }
 
 export interface FinOpsData {
-  currency: string;
   provider: CloudProvider;
   clusterMonthlySpend: number;
   potentialMonthlySavings: number;
-  wastedSpend: number;
+  /** Cost of node capacity and storage that no workload has claimed. */
+  idleSpend: number;
+  /** Share of the spend that workloads have claimed. */
   efficiencyScore: number;
   efficiencyGrade: "A" | "B" | "C" | "D" | "F";
-  dailyTrend: { date: string; spend: number; optimizedSpend: number }[];
+  /** False without metrics-server, when right-sizing cannot be assessed. */
+  hasUsageMetrics: boolean;
+  forecast: { date: string; spend: number; optimizedSpend: number }[];
   namespaceBreakdown: NamespaceCost[];
   resourceBreakdown: CostBreakdownItem[];
   recommendations: CostRecommendation[];
@@ -102,7 +98,7 @@ export interface FinOpsData {
   };
 }
 
-export function computeEfficiencyGrade(score: number): "A" | "B" | "C" | "D" | "F" {
+export function computeEfficiencyGrade(score: number): FinOpsData["efficiencyGrade"] {
   if (score >= 85) return "A";
   if (score >= 70) return "B";
   if (score >= 55) return "C";
@@ -110,266 +106,288 @@ export function computeEfficiencyGrade(score: number): "A" | "B" | "C" | "D" | "
   return "F";
 }
 
-// Generates dynamic, realistic FinOps cluster cost breakdown and recommendations
-export function generateFinOpsAnalytics(
-  provider: CloudProvider = "aws",
-  workloadCount = 18,
-  nodeCount = 4,
-): FinOpsData {
-  const rates = CLOUD_PRICING_PROFILES[provider] || CLOUD_PRICING_PROFILES.aws;
-  const hoursPerMonth = 720;
+export interface FinOpsInput {
+  nodes: Node[];
+  pods: Pod[];
+  claims: PersistentVolumeClaim[];
+  volumes: PersistentVolume[];
+  /** Cores and bytes per pod, or null when the cluster has no metrics-server. */
+  usage: { name: string; namespace?: string; cpu: number; memory: number }[] | null;
+}
 
-  // Base cluster capacity: 4 nodes with 8 cores, 32GB RAM each
-  const totalCores = nodeCount * 8;
-  const totalMemoryGb = nodeCount * 32;
-  const totalStorageGb = 1250;
-  const totalGpus = 2;
+interface Amount {
+  cpu: number;
+  memory: number;
+  gpus: number;
+}
 
-  // Monthly base costs
-  const monthlyComputeCost = totalCores * rates.cpuHourly * hoursPerMonth;
-  const monthlyMemoryCost = totalMemoryGb * rates.memoryHourlyGb * hoursPerMonth;
-  const monthlyStorageCost = totalStorageGb * rates.storageMonthlyGb;
-  const monthlyGpuCost = totalGpus * rates.gpuHourly * hoursPerMonth;
-  const monthlyNetworkCost = 145.2;
+const round = (value: number) => Math.round(value * 100) / 100;
+const percent = (part: number, total: number) => (total > 0 ? Math.round((part / total) * 1000) / 10 : 0);
+const sumOf = <T>(items: T[], value: (item: T) => number) => items.reduce((total, item) => total + value(item), 0);
 
-  const clusterMonthlySpend = Math.round(
-    monthlyComputeCost + monthlyMemoryCost + monthlyStorageCost + monthlyGpuCost + monthlyNetworkCost,
-  );
+function getImpact(savings: number): CostRecommendation["impactLevel"] {
+  if (savings >= 100) return "HIGH";
+  return savings >= 25 ? "MEDIUM" : "LOW";
+}
 
-  // Recommendations:
-  const recommendations: CostRecommendation[] = [
-    {
-      id: "rec-rightsize-payment-api",
-      type: "RIGHTSIZE_DEPLOYMENT",
-      title: "Right-Size Overprovisioned 'payment-api' Deployment",
-      description:
-        "Container requested 4.0 vCPU and 8.0 GiB RAM but average historical utilization is 0.28 vCPU (7%) and 1.1 GiB RAM (14%).",
-      resourceKind: "Deployment",
-      resourceName: "payment-api",
-      namespace: "production",
-      currentSpec: "Requests: 4 CPU / 8Gi | Limits: 8 CPU / 16Gi",
-      recommendedSpec: "Requests: 1 CPU / 2Gi | Limits: 2 CPU / 4Gi",
-      currentMonthlyCost: 268.4,
-      projectedMonthlyCost: 67.1,
-      monthlySavings: 201.3,
-      impactLevel: "HIGH",
-      risk: "SAFE",
-      remediationCommand:
-        "kubectl set resources deployment payment-api -n production --requests=cpu=1,memory=2Gi --limits=cpu=2,memory=4Gi",
-    },
-    {
-      id: "rec-rightsize-frontend",
-      type: "RIGHTSIZE_DEPLOYMENT",
-      title: "Reduce Overallocated CPU on 'frontend-v2'",
-      description:
-        "Web pods have static 2.0 vCPU requests with average cluster CPU utilization sitting under 120m across all replicas.",
-      resourceKind: "Deployment",
-      resourceName: "frontend-v2",
-      namespace: "default",
-      currentSpec: "Requests: 2 CPU / 2Gi (3 replicas)",
-      recommendedSpec: "Requests: 500m / 1Gi (3 replicas)",
-      currentMonthlyCost: 174.9,
-      projectedMonthlyCost: 43.7,
-      monthlySavings: 131.2,
-      impactLevel: "MEDIUM",
-      risk: "SAFE",
-      remediationCommand:
-        "kubectl set resources deployment frontend-v2 -n default --requests=cpu=500m,memory=1Gi --limits=cpu=1,memory=2Gi",
-    },
-    {
-      id: "rec-orphaned-pvc-backup",
-      type: "ORPHANED_PVC",
-      title: "Purge Unattached PersistentVolume 'data-backup-archive-pvc'",
-      description:
-        "A 250 GiB gp3 EBS volume has been unmounted and unattached for 42 consecutive days, incurring continuous block storage fees.",
-      resourceKind: "PersistentVolumeClaim",
-      resourceName: "data-backup-archive-pvc",
-      namespace: "storage",
-      currentSpec: "250 GiB gp3 Storage",
-      recommendedSpec: "Delete or snapshot to cold Glacier tier",
-      currentMonthlyCost: 35.0,
-      projectedMonthlyCost: 0.0,
-      monthlySavings: 35.0,
-      impactLevel: "LOW",
-      risk: "SAFE",
-      remediationCommand: "kubectl delete pvc data-backup-archive-pvc -n storage",
-    },
-    {
-      id: "rec-node-consolidation-worker3",
-      type: "NODE_CONSOLIDATION",
-      title: "Consolidate Low-Utilization Node 'worker-node-03'",
-      description:
-        "Node 'worker-node-03' has only 3 running pods and sits at 11% overall cluster allocation. Pods can be bin-packed onto worker-01 and worker-02.",
-      resourceKind: "Node",
-      resourceName: "worker-node-03",
-      namespace: "kube-system",
-      currentSpec: "m6i.2xlarge (8 vCPU / 32GiB)",
-      recommendedSpec: "Cordon & drain to consolidate workloads",
-      currentMonthlyCost: 288.0,
-      projectedMonthlyCost: 0.0,
-      monthlySavings: 288.0,
-      impactLevel: "HIGH",
-      risk: "NEEDS_REVIEW",
-      remediationCommand:
-        "kubectl cordon worker-node-03 && kubectl drain worker-node-03 --ignore-daemonsets --delete-emptydir-data",
-    },
-    {
-      id: "rec-idle-gpu-eval",
-      type: "IDLE_GPU",
-      title: "Scale to Zero Idle AI Evaluation Sandbox GPU",
-      description:
-        "Dedicated NVIDIA A10G GPU in 'ai-research' namespace has received 0 inference requests for the past 96 hours.",
-      resourceKind: "Deployment",
-      resourceName: "vllm-eval-sandbox",
-      namespace: "ai-research",
-      currentSpec: "1x NVIDIA A10G (24GB VRAM)",
-      recommendedSpec: "Scale replicas to 0 when idle",
-      currentMonthlyCost: 399.6,
-      projectedMonthlyCost: 0.0,
-      monthlySavings: 399.6,
-      impactLevel: "HIGH",
-      risk: "SAFE",
-      remediationCommand: "kubectl scale deployment vllm-eval-sandbox -n ai-research --replicas=0",
-    },
-  ];
+const podRequests = (pod: Pod): Amount => ({
+  cpu: sumOf(pod.containers ?? [], (c) => parseCpu(c.resources?.cpuRequest)),
+  memory: sumOf(pod.containers ?? [], (c) => parseBytes(c.resources?.memoryRequest)),
+  gpus: sumOf(pod.containers ?? [], (c) => c.resources?.gpus ?? 0),
+});
 
-  const potentialMonthlySavings = Math.round(recommendations.reduce((acc, r) => acc + r.monthlySavings, 0));
-  const wastedSpend = Math.round(potentialMonthlySavings * 0.88);
-  const efficiencyScore = Math.max(
-    10,
-    Math.min(95, Math.round(((clusterMonthlySpend - wastedSpend) / clusterMonthlySpend) * 100)),
-  );
-  const efficiencyGrade = computeEfficiencyGrade(efficiencyScore);
+const addUp = (amounts: Amount[]): Amount => ({
+  cpu: sumOf(amounts, (a) => a.cpu),
+  memory: sumOf(amounts, (a) => a.memory),
+  gpus: sumOf(amounts, (a) => a.gpus),
+});
 
-  // Daily trend over last 14 days
-  const dailyTrend = [];
-  const today = new Date();
-  const dailyAvg = clusterMonthlySpend / 30;
-  const optimizedAvg = (clusterMonthlySpend - potentialMonthlySavings) / 30;
+export function analyzeCosts(provider: CloudProvider, input: FinOpsInput): FinOpsData {
+  const { nodes, claims, volumes, usage } = input;
+  const rates = CLOUD_PRICING_PROFILES[provider];
+  // Only pods placed on a node and still running hold capacity.
+  const pods = input.pods.filter((p) => p.node && p.phase !== "Succeeded" && p.phase !== "Failed");
 
-  for (let i = 13; i >= 0; i--) {
-    const d = new Date(today.getTime() - i * 24 * 60 * 60 * 1000);
-    const dateStr = d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
-    const variance = Math.sin(i * 1.5) * 12;
-    dailyTrend.push({
-      date: dateStr,
-      spend: Math.round(dailyAvg + variance),
-      optimizedSpend: Math.round(optimizedAvg + variance * 0.4),
+  const cpuCost = (cores: number) => cores * rates.cpuHourly * HOURS_PER_MONTH;
+  const memoryCost = (bytes: number) => bytesToGib(bytes) * rates.memoryHourlyGb * HOURS_PER_MONTH;
+  const gpuCost = (gpus: number) => gpus * rates.gpuHourly * HOURS_PER_MONTH;
+  const storageCost = (bytes: number) => bytesToGib(bytes) * rates.storageMonthlyGb;
+  const costOf = (a: Amount) => cpuCost(a.cpu) + memoryCost(a.memory) + gpuCost(a.gpus);
+
+  const nodeCapacity = (node: Node): Amount => ({
+    cpu: parseCpu(node.cpuCapacity),
+    memory: parseBytes(node.memoryCapacity),
+    gpus: node.gpu?.count ?? 0,
+  });
+  const capacity = addUp(nodes.map(nodeCapacity));
+  const storageBytes = sumOf(volumes, (v) => parseBytes(v.capacity));
+  const spend = costOf(capacity) + storageCost(storageBytes);
+
+  const usageOf = (group: Pod[]) => {
+    const names = new Set(group.map((p) => `${p.namespace}/${p.name}`));
+    const readings = (usage ?? []).filter((u) => names.has(`${u.namespace}/${u.name}`));
+    return { count: readings.length, cpu: sumOf(readings, (u) => u.cpu), memory: sumOf(readings, (u) => u.memory) };
+  };
+
+  // --- Cost per namespace: what its pods reserve plus its claimed volumes ---
+  const namespaces = [...new Set([...pods.map((p) => p.namespace), ...claims.map((c) => c.namespace)])];
+  const namespaceBreakdown = namespaces
+    .map((namespace): NamespaceCost => {
+      const own = pods.filter((p) => p.namespace === namespace);
+      const requested = addUp(own.map(podRequests));
+      const bound = claims.filter((c) => c.namespace === namespace && c.status === "Bound");
+      const storage = storageCost(sumOf(bound, (c) => parseBytes(c.capacity)));
+      const total = costOf(requested) + storage;
+      const used = usageOf(own);
+      const reserved = cpuCost(requested.cpu) + memoryCost(requested.memory);
+      return {
+        namespace,
+        monthlyCost: round(total),
+        percentage: percent(total, spend),
+        cpuCost: round(cpuCost(requested.cpu)),
+        memoryCost: round(memoryCost(requested.memory)),
+        storageCost: round(storage),
+        gpuCost: round(gpuCost(requested.gpus)),
+        efficiencyScore:
+          used.count > 0 && reserved > 0
+            ? Math.min(100, Math.round(((cpuCost(used.cpu) + memoryCost(used.memory)) / reserved) * 100))
+            : undefined,
+        podCount: own.length,
+      };
+    })
+    .sort((a, b) => b.monthlyCost - a.monthlyCost);
+
+  // --- Recommendations ---
+  const recommendations: CostRecommendation[] = [];
+  const recommend = (item: Omit<CostRecommendation, "monthlySavings" | "impactLevel">) => {
+    const monthlySavings = round(item.currentMonthlyCost - item.projectedMonthlyCost);
+    if (monthlySavings < 1) return;
+    recommendations.push({ ...item, monthlySavings, impactLevel: getImpact(monthlySavings) });
+  };
+
+  const workloads = new Map<string, Pod[]>();
+  for (const pod of pods) {
+    if (pod.owner?.kind !== "Deployment" && pod.owner?.kind !== "StatefulSet") continue;
+    const key = `${pod.owner.kind}/${pod.namespace}/${pod.owner.name}`;
+    workloads.set(key, [...(workloads.get(key) ?? []), pod]);
+  }
+  for (const [key, group] of workloads) {
+    const [{ owner, namespace, containers = [] }] = group;
+    const used = usageOf(group);
+    // metrics-server readings are per pod here, so they only identify the container when there is one.
+    if (!owner || containers.length !== 1 || used.count !== group.length) continue;
+    const requested = podRequests(group[0]);
+    const cpu = used.cpu / group.length;
+    const memory = used.memory / group.length;
+    const oversizedCpu = requested.cpu > 0.1 && cpu < requested.cpu * 0.4;
+    const oversizedMemory = requested.memory > 128 * 1024 ** 2 && memory < requested.memory * 0.4;
+    if (!oversizedCpu && !oversizedMemory) continue;
+    // Twice the observed CPU and 1.5 times the observed memory leave room for peaks.
+    const target: Amount = {
+      cpu: oversizedCpu ? Math.max(0.1, Math.ceil(cpu * 2 * 20) / 20) : requested.cpu,
+      memory: oversizedMemory
+        ? Math.max(128, Math.ceil((memory * 1.5) / 1024 ** 2 / 64) * 64) * 1024 ** 2
+        : requested.memory,
+      gpus: requested.gpus,
+    };
+    const patch = {
+      container: containers[0].name,
+      cpu: toCpuQuantity(target.cpu),
+      memory: toMemoryQuantity(target.memory),
+    };
+    const replicas = `${group.length} ${group.length === 1 ? "replica" : "replicas"}`;
+    const describe = (a: Amount) => `${formatCores(a.cpu)} CPU / ${formatBytes(a.memory)} requested, ${replicas}`;
+    recommend({
+      id: `rightsize/${key}`,
+      type: "RIGHTSIZE_WORKLOAD",
+      title: `Right-size ${owner.kind} ${owner.name}`,
+      description: `Each pod requests ${formatCores(requested.cpu)} CPU and ${formatBytes(requested.memory)}, and currently uses ${formatCores(cpu)} CPU and ${formatBytes(memory)}. Check peak usage before applying.`,
+      resourceKind: owner.kind,
+      resourceName: owner.name,
+      namespace,
+      currentSpec: describe(requested),
+      recommendedSpec: describe(target),
+      currentMonthlyCost: round(costOf(requested) * group.length),
+      projectedMonthlyCost: round(costOf(target) * group.length),
+      remediationCommand: `kubectl set resources ${owner.kind.toLowerCase()} ${owner.name} -n ${namespace} -c ${patch.container} --requests=cpu=${patch.cpu},memory=${patch.memory}`,
+      patch,
     });
   }
 
-  // Namespace Breakdown
-  const namespaceBreakdown: NamespaceCost[] = [
-    {
-      namespace: "production",
-      monthlyCost: Math.round(clusterMonthlySpend * 0.44),
-      percentage: 44,
-      cpuCost: Math.round(clusterMonthlySpend * 0.44 * 0.45),
-      memoryCost: Math.round(clusterMonthlySpend * 0.44 * 0.35),
-      storageCost: Math.round(clusterMonthlySpend * 0.44 * 0.2),
-      gpuCost: 0,
-      efficiencyScore: 78,
-      podCount: 14,
-    },
-    {
-      namespace: "ai-research",
-      monthlyCost: Math.round(clusterMonthlySpend * 0.28),
-      percentage: 28,
-      cpuCost: Math.round(clusterMonthlySpend * 0.28 * 0.15),
-      memoryCost: Math.round(clusterMonthlySpend * 0.28 * 0.2),
-      storageCost: Math.round(clusterMonthlySpend * 0.28 * 0.05),
-      gpuCost: Math.round(clusterMonthlySpend * 0.28 * 0.6),
-      efficiencyScore: 54,
-      podCount: 5,
-    },
-    {
-      namespace: "default",
-      monthlyCost: Math.round(clusterMonthlySpend * 0.14),
-      percentage: 14,
-      cpuCost: Math.round(clusterMonthlySpend * 0.14 * 0.5),
-      memoryCost: Math.round(clusterMonthlySpend * 0.14 * 0.4),
-      storageCost: Math.round(clusterMonthlySpend * 0.14 * 0.1),
-      gpuCost: 0,
-      efficiencyScore: 82,
-      podCount: 8,
-    },
-    {
-      namespace: "kube-system",
-      monthlyCost: Math.round(clusterMonthlySpend * 0.09),
-      percentage: 9,
-      cpuCost: Math.round(clusterMonthlySpend * 0.09 * 0.6),
-      memoryCost: Math.round(clusterMonthlySpend * 0.09 * 0.35),
-      storageCost: Math.round(clusterMonthlySpend * 0.09 * 0.05),
-      gpuCost: 0,
-      efficiencyScore: 92,
-      podCount: 9,
-    },
-    {
-      namespace: "monitoring",
-      monthlyCost: Math.round(clusterMonthlySpend * 0.05),
-      percentage: 5,
-      cpuCost: Math.round(clusterMonthlySpend * 0.05 * 0.3),
-      memoryCost: Math.round(clusterMonthlySpend * 0.05 * 0.4),
-      storageCost: Math.round(clusterMonthlySpend * 0.05 * 0.3),
-      gpuCost: 0,
-      efficiencyScore: 85,
-      podCount: 4,
-    },
-  ];
+  for (const claim of claims) {
+    if (claim.status !== "Bound" || claim.usedBy.length > 0) continue;
+    recommend({
+      id: `pvc/${claim.namespace}/${claim.name}`,
+      type: "ORPHANED_STORAGE",
+      title: `Delete unused claim ${claim.name}`,
+      description: `No pod mounts this ${claim.capacity} volume. Take a snapshot first if its data may still be needed.`,
+      resourceKind: "PersistentVolumeClaim",
+      resourceName: claim.name,
+      namespace: claim.namespace,
+      currentSpec: `${claim.capacity} (${claim.storageClass})`,
+      recommendedSpec: "Delete the claim",
+      currentMonthlyCost: round(storageCost(parseBytes(claim.capacity))),
+      projectedMonthlyCost: 0,
+      remediationCommand: `kubectl delete pvc ${claim.name} -n ${claim.namespace}`,
+    });
+  }
+  for (const volume of volumes) {
+    if (volume.status !== "Released") continue;
+    recommend({
+      id: `pv/${volume.name}`,
+      type: "ORPHANED_STORAGE",
+      title: `Remove released volume ${volume.name}`,
+      description: `Its claim (${volume.claim}) is gone. With the ${volume.reclaimPolicy} policy, the disk behind it must be removed with your cloud provider as well.`,
+      resourceKind: "PersistentVolume",
+      resourceName: volume.name,
+      namespace: "",
+      currentSpec: `${volume.capacity} (${volume.storageClass})`,
+      recommendedSpec: "Delete the volume",
+      currentMonthlyCost: round(storageCost(parseBytes(volume.capacity))),
+      projectedMonthlyCost: 0,
+      remediationCommand: `kubectl delete pv ${volume.name}`,
+    });
+  }
 
-  // Resource breakdown
-  const resourceBreakdown: CostBreakdownItem[] = [
-    {
-      dimension: "Compute (vCPU)",
-      monthlyCost: Math.round(monthlyComputeCost),
-      percentage: Math.round((monthlyComputeCost / clusterMonthlySpend) * 100),
-      color: "var(--chart-1)",
-    },
-    {
-      dimension: "Memory (RAM)",
-      monthlyCost: Math.round(monthlyMemoryCost),
-      percentage: Math.round((monthlyMemoryCost / clusterMonthlySpend) * 100),
-      color: "var(--chart-2)",
-    },
-    {
-      dimension: "GPU Accelerators",
-      monthlyCost: Math.round(monthlyGpuCost),
-      percentage: Math.round((monthlyGpuCost / clusterMonthlySpend) * 100),
-      color: "var(--chart-3)",
-    },
-    {
-      dimension: "Block Storage (PV)",
-      monthlyCost: Math.round(monthlyStorageCost),
-      percentage: Math.round((monthlyStorageCost / clusterMonthlySpend) * 100),
-      color: "var(--chart-4)",
-    },
-    {
-      dimension: "Network & Egress",
-      monthlyCost: Math.round(monthlyNetworkCost),
-      percentage: Math.round((monthlyNetworkCost / clusterMonthlySpend) * 100),
-      color: "var(--chart-5)",
-    },
-  ];
+  const workers = nodes
+    .filter((n) => n.status === "Ready" && !n.roles.some((r) => r === "control-plane" || r === "master"))
+    .map((node) => {
+      const total = nodeCapacity(node);
+      const requested = addUp(
+        pods.filter((p) => p.node === node.name && p.owner?.kind !== "DaemonSet").map(podRequests),
+      );
+      const share = Math.max(percent(requested.cpu, total.cpu), percent(requested.memory, total.memory));
+      return { node, total, requested, share };
+    });
+  const drain = (name: string) => `kubectl drain ${name} --ignore-daemonsets --delete-emptydir-data`;
+  for (const { node, total, requested } of workers) {
+    if (total.gpus === 0 || requested.gpus > 0) continue;
+    recommend({
+      id: `gpu/${node.name}`,
+      type: "IDLE_GPU",
+      title: `Release idle GPU node ${node.name}`,
+      description: `No pod requests any of its ${total.gpus} ${node.gpu?.model ?? "GPU"} cards. Drain the node, then remove it from its node pool.`,
+      resourceKind: "Node",
+      resourceName: node.name,
+      namespace: "",
+      currentSpec: `${total.gpus} GPUs, ${formatCores(total.cpu)} CPU, ${formatBytes(total.memory)}`,
+      recommendedSpec: "Drain and remove",
+      currentMonthlyCost: round(costOf(total)),
+      projectedMonthlyCost: 0,
+      remediationCommand: drain(node.name),
+    });
+  }
+  // One node at a time: draining it changes what the others can take.
+  const [candidate] = workers.filter((w) => w.total.gpus === 0 && w.share < 20).sort((a, b) => a.share - b.share);
+  if (candidate) {
+    const others = workers.filter((w) => w !== candidate);
+    const free = (key: "cpu" | "memory") => sumOf(others, (w) => w.total[key] - w.requested[key]);
+    const fits = candidate.requested.cpu < free("cpu") * 0.8 && candidate.requested.memory < free("memory") * 0.8;
+    if (others.length > 0 && fits) {
+      recommend({
+        id: `node/${candidate.node.name}`,
+        type: "NODE_CONSOLIDATION",
+        title: `Consolidate node ${candidate.node.name}`,
+        description: `Workloads reserve only ${candidate.share}% of this node, and the other workers have room for them. Drain the node, then remove it from its node pool.`,
+        resourceKind: "Node",
+        resourceName: candidate.node.name,
+        namespace: "",
+        currentSpec: `${formatCores(candidate.total.cpu)} CPU, ${formatBytes(candidate.total.memory)}`,
+        recommendedSpec: "Drain and remove",
+        currentMonthlyCost: round(costOf(candidate.total)),
+        projectedMonthlyCost: 0,
+        remediationCommand: drain(candidate.node.name),
+      });
+    }
+  }
+  recommendations.sort((a, b) => b.monthlySavings - a.monthlySavings);
+
+  // --- Totals ---
+  const claimed = Math.min(
+    spend,
+    sumOf(namespaceBreakdown, (n) => n.monthlyCost),
+  );
+  const efficiencyScore = spend > 0 ? Math.round((claimed / spend) * 100) : 0;
+  const savings = Math.min(
+    spend,
+    sumOf(recommendations, (r) => r.monthlySavings),
+  );
+  const today = Date.now();
+  const resource = (dimension: string, cost: number, color: string): CostBreakdownItem => ({
+    dimension,
+    monthlyCost: round(cost),
+    percentage: percent(cost, spend),
+    color,
+  });
 
   return {
-    currency: "USD ($)",
     provider,
-    clusterMonthlySpend,
-    potentialMonthlySavings,
-    wastedSpend,
+    clusterMonthlySpend: round(spend),
+    potentialMonthlySavings: round(savings),
+    idleSpend: round(spend - claimed),
     efficiencyScore,
-    efficiencyGrade,
-    dailyTrend,
+    efficiencyGrade: computeEfficiencyGrade(efficiencyScore),
+    hasUsageMetrics: usage !== null,
+    forecast: Array.from({ length: FORECAST_DAYS }, (_, i) => ({
+      date: new Date(today + (i + 1) * 86400000).toLocaleDateString("en-US", { month: "short", day: "numeric" }),
+      spend: Math.round((spend / DAYS_PER_MONTH) * (i + 1)),
+      optimizedSpend: Math.round(((spend - savings) / DAYS_PER_MONTH) * (i + 1)),
+    })),
     namespaceBreakdown,
-    resourceBreakdown,
+    resourceBreakdown: [
+      resource("Compute (vCPU)", cpuCost(capacity.cpu), "var(--chart-1)"),
+      resource("Memory", memoryCost(capacity.memory), "var(--chart-2)"),
+      resource("GPU", gpuCost(capacity.gpus), "var(--chart-3)"),
+      resource("Persistent storage", storageCost(storageBytes), "var(--chart-4)"),
+    ].filter((item) => item.monthlyCost > 0),
     recommendations,
     summary: {
-      totalNodes: nodeCount,
-      totalCores,
-      totalMemoryGb,
-      totalStorageGb,
-      totalGpus,
-      totalPods: workloadCount * 2,
+      totalNodes: nodes.length,
+      totalCores: capacity.cpu,
+      totalMemoryGb: Math.round(bytesToGib(capacity.memory)),
+      totalStorageGb: Math.round(bytesToGib(storageBytes)),
+      totalGpus: capacity.gpus,
+      totalPods: pods.length,
     },
   };
 }

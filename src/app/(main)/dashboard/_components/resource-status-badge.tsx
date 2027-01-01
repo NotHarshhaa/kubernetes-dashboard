@@ -1,35 +1,16 @@
 import { cn } from "cn";
+import { TriangleAlert } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 
 type StatusTone = "running" | "pending" | "failed" | "unknown" | "succeeded";
 
-const toneMeta: Record<StatusTone, { label: string; dotClass: string; badgeClass: string }> = {
-  running: {
-    label: "Running",
-    dotClass: "bg-emerald-500 animate-pulse",
-    badgeClass: "border-emerald-500/30 bg-emerald-500/5 text-emerald-700 dark:text-emerald-400",
-  },
-  succeeded: {
-    label: "Succeeded",
-    dotClass: "bg-emerald-500",
-    badgeClass: "border-emerald-500/30 bg-emerald-500/5 text-emerald-700 dark:text-emerald-400",
-  },
-  pending: {
-    label: "Pending",
-    dotClass: "bg-amber-500 animate-pulse",
-    badgeClass: "border-amber-500/30 bg-amber-500/5 text-amber-700 dark:text-amber-400",
-  },
-  failed: {
-    label: "Failed",
-    dotClass: "bg-rose-500",
-    badgeClass: "border-rose-500/30 bg-rose-500/5 text-rose-700 dark:text-rose-400",
-  },
-  unknown: {
-    label: "Unknown",
-    dotClass: "bg-muted-foreground/40",
-    badgeClass: "text-muted-foreground",
-  },
+const toneClasses: Record<StatusTone, string> = {
+  running: "bg-foreground/8 text-foreground",
+  succeeded: "bg-foreground/8 text-foreground",
+  pending: "border-muted-foreground/60 border-dashed bg-transparent text-foreground",
+  failed: "bg-highlight text-highlight-foreground",
+  unknown: "bg-muted text-muted-foreground",
 };
 
 const STATUS_ALIASES: Record<string, StatusTone> = {
@@ -37,19 +18,45 @@ const STATUS_ALIASES: Record<string, StatusTone> = {
   ready: "running",
   active: "running",
   available: "running",
+  unavailable: "failed",
   programmed: "running",
   accepted: "running",
   succeeded: "succeeded",
   complete: "succeeded",
+  completed: "succeeded",
   bound: "succeeded",
+  deployed: "succeeded",
+  superseded: "unknown",
+  synced: "running",
+  healthy: "running",
+  serving: "running",
+  training: "running",
+  uninstalled: "unknown",
   pending: "pending",
   reconciling: "pending",
   containercreating: "pending",
-  terminated: "pending",
+  podinitializing: "pending",
+  progressing: "pending",
+  scaling: "pending",
+  terminating: "pending",
+  schedulingdisabled: "pending",
+  released: "pending",
+  suspended: "pending",
+  warning: "pending",
+  normal: "unknown",
+  partial: "pending",
+  terminated: "unknown",
   failed: "failed",
   error: "failed",
   crashloopbackoff: "failed",
   imagepullbackoff: "failed",
+  errimagepull: "failed",
+  invalidimagename: "failed",
+  createcontainerconfigerror: "failed",
+  createcontainererror: "failed",
+  runcontainererror: "failed",
+  oomkilled: "failed",
+  lost: "failed",
   notready: "failed",
   outofsync: "failed",
   degraded: "failed",
@@ -59,13 +66,14 @@ const STATUS_ALIASES: Record<string, StatusTone> = {
 };
 
 export function ResourceStatusBadge({ status, className }: { status: string; className?: string }) {
-  const tone = STATUS_ALIASES[status.toLowerCase()] ?? "unknown";
-  const meta = toneMeta[tone];
+  // Init containers report states such as "Init:CrashLoopBackOff" and "Init:0/1".
+  const key = status.toLowerCase().replace(/^init:/, "");
+  const tone = STATUS_ALIASES[key] ?? (key === status.toLowerCase() ? "unknown" : "pending");
 
   return (
-    <Badge className={cn("gap-1.5 border px-2 py-0.5 font-medium", meta.badgeClass, className)} variant="outline">
-      <span className={cn("size-1.5 rounded-full", meta.dotClass)} />
-      <span className="capitalize">{status}</span>
+    <Badge className={cn("font-medium", toneClasses[tone], className)}>
+      {tone === "failed" && <TriangleAlert />}
+      {status}
     </Badge>
   );
 }

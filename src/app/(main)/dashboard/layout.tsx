@@ -1,83 +1,62 @@
 import { cn } from "cn";
 
-import { cookies } from "next/headers";
+import Link from "next/link";
 import type { ReactNode } from "react";
 
 import { AuthGuard } from "@/app/(main)/dashboard/_components/auth-guard";
-import { AppSidebar } from "@/app/(main)/dashboard/_components/sidebar/app-sidebar";
-import { Badge } from "@/components/ui/badge";
-import { Separator } from "@/components/ui/separator";
-import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
-import { getPreference } from "@/server/server-actions";
+import { AppLogo } from "@/components/app-logo";
+import { APP_CONFIG } from "@/config/app-config";
 
 import { AccountMenu } from "./_components/header/account-menu";
 import { ContextSwitcher } from "./_components/header/context-switcher";
+import { DemoBadge } from "./_components/header/demo-badge";
 import { LayoutControls } from "./_components/header/layout-controls";
+import { MainNav, MobileNav } from "./_components/header/main-nav";
 import { SearchDialog } from "./_components/header/search-dialog";
 import { ThemeSwitcher } from "./_components/header/theme-switcher";
 
-export default async function Layout({ children }: Readonly<{ children: ReactNode }>) {
-  const cookieStore = await cookies();
-  const defaultOpen = cookieStore.get("sidebar_state")?.value !== "false";
-  const [variant, collapsible] = await Promise.all([
-    getPreference("sidebar_variant"),
-    getPreference("sidebar_collapsible"),
-  ]);
+const CONTENT_WIDTH =
+  "w-full px-4 md:px-6 [html[data-content-layout=centered]_&]:mx-auto [html[data-content-layout=centered]_&]:max-w-screen-2xl";
 
+export default function Layout({ children }: Readonly<{ children: ReactNode }>) {
   return (
-    <SidebarProvider
-      defaultOpen={defaultOpen}
-      style={
-        {
-          "--sidebar-width": "calc(var(--spacing) * 68)",
-        } as React.CSSProperties
-      }
-    >
-      <AppSidebar variant={variant} collapsible={collapsible} />
-      <SidebarInset
+    <div className="flex min-h-svh flex-col overflow-x-clip">
+      <header className="[html[data-navbar-style=sticky]_&]:bg-background/85 [html[data-navbar-style=sticky]_&]:sticky [html[data-navbar-style=sticky]_&]:top-0 [html[data-navbar-style=sticky]_&]:z-40 [html[data-navbar-style=sticky]_&]:backdrop-blur-md">
+        <div className={cn(CONTENT_WIDTH, "flex h-16 items-center justify-between gap-3")}>
+          <div className="flex min-w-0 items-center gap-2.5">
+            <MobileNav />
+            <Link
+              href="/dashboard/overview"
+              prefetch={false}
+              aria-label={APP_CONFIG.name}
+              className="focus-visible:ring-ring/50 flex items-center gap-2.5 rounded-full outline-none focus-visible:ring-3 max-sm:hidden"
+            >
+              <AppLogo className="size-9 shrink-0" />
+              <span className="text-base font-medium whitespace-nowrap max-xl:hidden">Kubernetes</span>
+            </Link>
+            <DemoBadge />
+          </div>
+          <MainNav />
+          <div className="flex items-center gap-1.5">
+            <SearchDialog />
+            <ContextSwitcher />
+            <ThemeSwitcher />
+            <LayoutControls />
+            <AccountMenu />
+          </div>
+        </div>
+      </header>
+      {/* Pages can set data-content-padding="false" to render full-bleed app layouts. */}
+      <main
         className={cn(
-          "[html[data-content-layout=centered]_&>*]:mx-auto",
-          "[html[data-content-layout=centered]_&>*]:w-full",
-          "[html[data-content-layout=centered]_&>*]:max-w-screen-2xl",
-          "peer-data-[variant=inset]:border",
-          "[--dashboard-header-height:--spacing(12)]",
-          "min-w-0 overflow-x-clip",
+          CONTENT_WIDTH,
+          "min-w-0 flex-1 pt-3 pb-8 has-data-[content-padding=false]:p-0",
+          // Cards stand out by their fill here, so they need no outline.
+          "**:data-[slot=card]:rounded-2xl **:data-[slot=card]:ring-0",
         )}
       >
-        <header
-          className={cn(
-            "flex h-12 shrink-0 items-center gap-2 border-b transition-[width,height] ease-linear group-has-data-[collapsible=icon]/sidebar-wrapper:h-12",
-            // Handle sticky navbar style with conditional classes so blur, background, z-index, and rounded corners remain consistent across all SidebarVariant layouts.
-            "[html[data-navbar-style=sticky]_&]:bg-background/50 [html[data-navbar-style=sticky]_&]:sticky [html[data-navbar-style=sticky]_&]:top-0 [html[data-navbar-style=sticky]_&]:z-50 [html[data-navbar-style=sticky]_&]:overflow-hidden [html[data-navbar-style=sticky]_&]:rounded-t-[inherit] [html[data-navbar-style=sticky]_&]:backdrop-blur-md",
-          )}
-        >
-          <div className="flex w-full items-center justify-between px-4 lg:px-6">
-            <div className="flex items-center gap-1 lg:gap-2">
-              <SidebarTrigger className="-ml-1" />
-              <Separator
-                orientation="vertical"
-                className="mx-2 data-[orientation=vertical]:h-4 data-[orientation=vertical]:self-center"
-              />
-              <SearchDialog />
-            </div>
-            <div className="flex items-center gap-2">
-              {process.env.NEXT_PUBLIC_DEMO_MODE === "true" && (
-                <Badge variant="secondary" className="hidden gap-1 py-0.5 text-[11px] font-semibold sm:inline-flex">
-                  Demo Mode
-                </Badge>
-              )}
-              <ContextSwitcher />
-              <LayoutControls />
-              <ThemeSwitcher />
-              <AccountMenu />
-            </div>
-          </div>
-        </header>
-        {/* Pages can set data-content-padding="false" to render full-bleed app layouts. */}
-        <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden p-4 has-data-[content-padding=false]:p-0 md:p-6 md:has-data-[content-padding=false]:p-0">
-          <AuthGuard>{children}</AuthGuard>
-        </div>
-      </SidebarInset>
-    </SidebarProvider>
+        <AuthGuard>{children}</AuthGuard>
+      </main>
+    </div>
   );
 }

@@ -57,9 +57,9 @@ export function LoginForm() {
   };
 
   return (
-    <Card className="shadow-sm">
+    <Card className="ring-0">
       <CardHeader className="items-center text-center">
-        <CardTitle className="text-xl font-bold tracking-tight">Welcome back</CardTitle>
+        <CardTitle className="text-3xl font-light tracking-tight">Welcome back</CardTitle>
         <CardDescription>Sign in with your operator credentials to access the dashboard</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
@@ -116,12 +116,12 @@ export function LoginForm() {
           </Button>
         </form>
 
-        <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 p-2.5">
-          <Sparkles className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
+        <div className="flex items-start gap-2 rounded-xl bg-surface p-2.5">
+          <Sparkles className="mt-0.5 size-3.5 shrink-0 text-foreground" />
           <div className="flex min-w-0 flex-col gap-1 text-xs">
             <span className="text-muted-foreground leading-snug">
-              Demo access — <span className="text-foreground font-mono">admin@k8s.local</span> /{" "}
-              <span className="text-foreground font-mono">admin123</span>
+              Demo access — <span className="text-foreground">admin@k8s.local</span> /{" "}
+              <span className="text-foreground">admin123</span>
             </span>
             <button
               type="button"

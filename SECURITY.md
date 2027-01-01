@@ -1,6 +1,6 @@
 # Security Policy
 
-The Kubernetes Dashboard team takes the security of our application, container images, and user clusters seriously. This document outlines our security policies, supported versions, coordinated vulnerability disclosure process, and enterprise container hardening standards.
+The Kubernetes Dashboard team takes the security of our application, container images, and user clusters seriously. This document outlines our security policies, supported versions, coordinated vulnerability disclosure process, and container hardening.
 
 ---
 
@@ -38,19 +38,19 @@ To help us triage and resolve the issue quickly, please provide:
 
 ---
 
-## 🛡️ Enterprise Container & Supply Chain Security
+## 🛡️ Container & Supply Chain Security
 
-Kubernetes Dashboard containers are built adhering to **CIS Docker Benchmark** and **NIST SP 800-190** standards:
+The container images follow common hardening practice, such as the ideas in the **CIS Docker Benchmark** and **NIST SP 800-190**. They have not been audited or certified against them:
 
-### 1. Zero Critical/High CVE Policy
-- Production images enforce automated dependency audits (`npm audit`) and vulnerability scans via **Trivy** and **Docker Scout**.
-- Out-of-the-box base images are stripped of package managers (`apk`, `apt`), build CLI tools (`npm`, `npx`, `corepack`), and unnecessary binaries to minimize attack surface.
+### 1. Vulnerability Scans
+- GitHub Actions scans the repository and the image with **Trivy** for critical and high CVEs. Findings are reported and do not block a release, so check the results before you deploy.
+- The images leave out build tools (`npm`, `npx`, `corepack`) and, except for Debian, the package manager.
 
 ### 2. Specialized Container Profiles
-Enterprises can deploy based on their organizational compliance model:
+Choose the image that fits your environment:
 - **Hardened Alpine (`:latest`, `:alpine`)**: Default balanced profile. Package managers and npm runtime tools are stripped; runs as unprivileged user `nextjs` (UID 1001).
-- **Google Distroless (`:distroless`)**: Maximum runtime containment. Eliminates `/bin/sh`, `/bin/bash`, and all shell utilities. Attackers gaining RCE cannot spawn shells or download payloads. Runs as `nonroot` (UID 65532).
-- **Chainguard Wolfi (`:chainguard`)**: Zero-known CVE image with continuous daily rebuilds, cryptographic attestations, and full Software Bill of Materials (SBOM) for SOC 2, FedRAMP, and HIPAA compliance. Runs as `node` (UID 1000).
+- **Google Distroless (`:distroless`)**: No `/bin/sh`, `/bin/bash` or other shell tools, which leaves an attacker less to work with. Runs as `nonroot` (UID 65532).
+- **Chainguard Wolfi (`:chainguard`)**: A base image that Chainguard rebuilds often and publishes with signatures and an SBOM. Runs as `node` (UID 1000).
 - **Debian Bookworm Slim (`:debian`)**: Full glibc compatibility for enterprise APM tracing agents (Datadog, Dynatrace, New Relic) and native C++ binaries.
 
 ### 3. Non-Root Execution
@@ -58,23 +58,31 @@ Enterprises can deploy based on their organizational compliance model:
 - Pods are pre-configured with `runAsNonRoot: true` to prevent privilege escalation.
 
 ### 4. PID 1 Signal Forwarding
-- Production containers integrate `dumb-init` as PID 1 to properly handle POSIX `SIGTERM` and `SIGINT` signals, ensuring clean termination during Kubernetes rolling updates.
+- The Alpine and Debian images use `dumb-init` as PID 1 to handle `SIGTERM` and `SIGINT`, so pods stop cleanly during rolling updates.
 
 ---
 
 ## 🔐 Cluster & Runtime Security Safeguards
 
+### No Authentication on the API
+
+The sign-in page runs only in the browser and uses a published demo account. **The API routes do not check who is calling.** Anyone who can reach the port can read secrets, run commands in containers and delete resources, with the permissions of the kubeconfig or ServiceAccount in use.
+
+- Bind the dashboard to `localhost`, or put it behind a proxy that authenticates users.
+- Remove the NodePort Service (`30007`) in [`k8s/deployment.yaml`](./k8s/deployment.yaml) unless the nodes are on a trusted network.
+- Reduce [`k8s/rbac.yaml`](./k8s/rbac.yaml) to what you need.
+
 ### 1. KubeConfig Credential Isolation
 - The dashboard reads your local KubeConfig using `@kubernetes/client-node` (`loadFromDefault`).
-- **Credentials and cluster certificates are never stored, cached on disk, or transmitted to any external third party.**
+- **Cluster credentials are never written to disk or sent to a third party.** AI diagnosis, when you add a key, sends pod details, events and logs to the provider you choose.
 - In demo mode (`NEXT_PUBLIC_DEMO_MODE=true`), all cluster operations are intercepted by the in-memory demo engine and never touch real network infrastructure.
 
-### 2. In-Cluster RBAC Least Privilege
+### 2. In-Cluster RBAC
 - When deployed within a Kubernetes cluster, the dashboard communicates via the in-cluster ServiceAccount token.
-- RBAC manifests in [`k8s/rbac.yaml`](./k8s/rbac.yaml) grant read-only or minimum necessary permissions across cluster resources.
+- [`k8s/rbac.yaml`](./k8s/rbac.yaml) grants what the screens need. That includes creating, changing and deleting workloads, reading secrets, and `exec`. The comment at the top of the file explains how to make it read-only.
 
 ### 3. Web Terminal (xterm.js) Execution Security
-- Container `exec` streaming runs through the authenticated Kubernetes API server over secure WebSockets.
+- Commands run through the Kubernetes API server over a secure WebSocket.
 - Commands executed within the terminal are subject to the underlying Kubernetes RBAC permissions of the active KubeConfig or ServiceAccount.
 
 ---

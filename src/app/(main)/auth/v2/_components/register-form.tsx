@@ -65,9 +65,9 @@ export function RegisterForm() {
   ];
 
   return (
-    <Card className="shadow-sm">
+    <Card className="ring-0">
       <CardHeader className="items-center text-center">
-        <CardTitle className="text-xl font-bold tracking-tight">Create your account</CardTitle>
+        <CardTitle className="text-3xl font-light tracking-tight">Create your account</CardTitle>
         <CardDescription>Register an operator account to manage your clusters</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">

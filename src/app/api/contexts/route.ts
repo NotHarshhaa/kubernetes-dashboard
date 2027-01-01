@@ -1,55 +1,35 @@
 import { type NextRequest, NextResponse } from "next/server";
 
-import { getAvailableContexts, getKubeConfig } from "@/lib/k8s-client";
+import { errorResponse, getAvailableContexts, getKubeConfig, isDemoMode, RequestError } from "@/lib/k8s-client";
 
 export async function GET(request: NextRequest) {
   const { currentContext } = getKubeConfig(request);
-  const contexts = getAvailableContexts();
-
-  // Mark the currently active one
-  const enriched = contexts.map((c) => ({
-    ...c,
-    isCurrent: c.name === currentContext || (!currentContext && c.isCurrent),
-  }));
-
+  const available = getAvailableContexts();
+  // In demo mode the only context is the demo one, whatever the kubeconfig says.
+  const active = available.find((c) => c.name === currentContext) ?? available.find((c) => c.isCurrent) ?? available[0];
   return NextResponse.json({
-    currentContext: currentContext || enriched.find((c) => c.isCurrent)?.name || "demo-cluster",
-    contexts: enriched,
+    currentContext: active?.name ?? "",
+    demo: isDemoMode(),
+    contexts: available.map((c) => ({ ...c, isCurrent: c === active })),
   });
 }
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
-    const { context } = body;
-
-    if (!context) {
-      return NextResponse.json({ error: "Context name is required" }, { status: 400 });
+    const { context } = (await request.json().catch(() => ({}))) as { context?: string };
+    if (!context) throw new RequestError("Context name is required");
+    if (!getAvailableContexts().some((c) => c.name === context)) {
+      throw new RequestError(`Context "${context}" is not in the kubeconfig`, 404);
     }
-
-    const contexts = getAvailableContexts();
-    const exists = contexts.some((c) => c.name === context);
-
     const response = NextResponse.json({
       success: true,
       currentContext: context,
-      message: `Active cluster context switched to ${context}`,
-      isValidInKubeconfig: exists,
+      message: `Switched to context ${context}`,
     });
-
-    // Set cookie so all subsequent browser fetch requests automatically include the context
-    response.cookies.set("k8s-context", context, {
-      path: "/",
-      httpOnly: false,
-      sameSite: "lax",
-      maxAge: 60 * 60 * 24 * 30, // 30 days
-    });
-
+    // Covers requests that do not send the context header.
+    response.cookies.set("k8s-context", context, { path: "/", sameSite: "lax", maxAge: 60 * 60 * 24 * 30 });
     return response;
   } catch (error) {
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Failed to switch context" },
-      { status: 500 },
-    );
+    return errorResponse(error);
   }
 }

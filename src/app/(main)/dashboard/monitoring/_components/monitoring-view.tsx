@@ -1,270 +1,155 @@
 "use client";
 
-import { Activity, Cpu, Download, MemoryStick, Network, PauseCircle, PlayCircle, Server } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Area, AreaChart, Bar, BarChart, CartesianGrid, XAxis } from "recharts";
-import { toast } from "sonner";
-
+import { Activity, Boxes, Cpu, Download, MemoryStick, PauseCircle, PlayCircle, RefreshCw, Server } from "lucide-react";
+import { useState } from "react";
+import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
+import { LoadError } from "@/app/(main)/dashboard/_components/load-error";
+import { PageHeader } from "@/app/(main)/dashboard/_components/page-header";
+import { UsageMeter } from "@/app/(main)/dashboard/_components/resource-charts";
 import { ResourceStatusBadge } from "@/app/(main)/dashboard/_components/resource-status-badge";
+import { Meter, StatCard } from "@/app/(main)/dashboard/_components/stat-card";
+import { TableEmpty, TableLoading } from "@/app/(main)/dashboard/_components/table-state";
+import { UsageChart } from "@/app/(main)/dashboard/_components/usage-chart";
+import { getClusterUsage, USAGE_SOURCES, useNodeUsage } from "@/app/(main)/dashboard/_components/use-node-usage";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
-import { Progress } from "@/components/ui/progress";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { apiClient, type Node, type Pod } from "@/lib/api-client";
+import { useClusterData } from "@/hooks/use-cluster-data";
+import { apiClient } from "@/lib/api-client";
+import { downloadText } from "@/lib/browser";
+import { CHART_COLORS } from "@/lib/chart-colors";
+import { formatBytes, formatCores } from "@/lib/k8s-format";
 
-const areaConfig = {
-  cpu: { label: "CPU %", color: "var(--chart-1)" },
-  memory: { label: "Memory %", color: "var(--chart-2)" },
-} satisfies ChartConfig;
-
-const barConfig = {
-  pods: { label: "Pods", color: "var(--chart-4)" },
-} satisfies ChartConfig;
-
-interface MetricPoint {
-  time: string;
-  cpu: number;
-  memory: number;
-  network: number;
-}
+const podsConfig = { pods: { label: "Pods", color: CHART_COLORS.first } } satisfies ChartConfig;
 
 export function MonitoringView() {
-  const [pods, setPods] = useState<Pod[]>([]);
-  const [nodes, setNodes] = useState<Node[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [autoRefresh, setAutoRefresh] = useState(true);
-  const [metricsHistory, setMetricsHistory] = useState<MetricPoint[]>([]);
+  const [isLive, setIsLive] = useState(true);
+  const usage = useNodeUsage(isLive);
+  const podData = useClusterData(() => apiClient.getPods(), { auto: isLive });
+  const { data, history } = usage;
+  const pods = podData.data;
 
-  const fetchData = useCallback(async () => {
-    try {
-      const [podsData, nodesData] = await Promise.all([apiClient.getPods(), apiClient.getNodes()]);
-      setPods(podsData);
-      setNodes(nodesData);
-    } catch (err) {
-      toast.error(`Failed to fetch monitoring data: ${err instanceof Error ? err.message : "Error"}`);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void fetchData();
-  }, [fetchData]);
-
-  // Rolling telemetry time series (estimated unless a metrics-server is wired).
-  useEffect(() => {
-    const generateInitialData = () => {
-      const data: MetricPoint[] = [];
-      const now = new Date();
-      for (let i = 10; i >= 0; i--) {
-        const time = new Date(now.getTime() - i * 10000);
-        data.push({
-          time: time.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
-          cpu: Math.floor(35 + Math.random() * 25),
-          memory: Math.floor(50 + Math.random() * 15),
-          network: Math.floor(120 + Math.random() * 60),
-        });
-      }
-      return data;
-    };
-
-    setMetricsHistory(generateInitialData());
-
-    const interval = setInterval(() => {
-      if (autoRefresh) {
-        setMetricsHistory((prev) => {
-          const now = new Date();
-          const newPoint: MetricPoint = {
-            time: now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
-            cpu: Math.floor(35 + Math.random() * 25),
-            memory: Math.floor(50 + Math.random() * 15),
-            network: Math.floor(120 + Math.random() * 60),
-          };
-          return [...prev.slice(1), newPoint];
-        });
-      }
-    }, 4000);
-
-    return () => clearInterval(interval);
-  }, [autoRefresh]);
-
-  const latestCpu = metricsHistory[metricsHistory.length - 1]?.cpu ?? 45;
-  const latestMemory = metricsHistory[metricsHistory.length - 1]?.memory ?? 58;
-  const latestNetwork = metricsHistory[metricsHistory.length - 1]?.network ?? 140;
-
-  const runningPods = pods.filter((p) => p.status === "Running").length;
-  const readyNodes = nodes.filter((n) => n.status === "Ready").length;
-
-  const podsPerNode = useMemo(
-    () =>
-      nodes.map((node) => ({
-        name: node.name.replace("k8s-", "").replace("-node", ""),
-        pods: pods.filter((p) => p.node === node.name).length,
-      })),
-    [nodes, pods],
-  );
+  const nodes = data?.nodes ?? [];
+  const totals = data && getClusterUsage(data);
+  const runningPods = pods?.filter((p) => p.phase === "Running" && p.status === "Running").length ?? 0;
+  // Completed pods have done their job, so they do not count against health.
+  const expectedPods = pods?.filter((p) => p.phase !== "Succeeded").length ?? 0;
+  const podHealth = expectedPods > 0 ? Math.round((runningPods / expectedPods) * 100) : 100;
 
   const exportData = () => {
-    const csvContent = [
-      ["Time", "CPU (%)", "Memory (%)", "Network (MB/s)"],
-      ...metricsHistory.map((m) => [m.time, m.cpu.toString(), m.memory.toString(), m.network.toString()]),
-    ]
-      .map((row) => row.join(","))
-      .join("\n");
-
-    const blob = new Blob([csvContent], { type: "text/csv" });
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `cluster-metrics-${new Date().toISOString().split("T")[0]}.csv`;
-    a.click();
-    window.URL.revokeObjectURL(url);
-    toast.success("Metrics exported successfully");
+    const rows = history.map(({ time, cpu, memory }) => `${time},${cpu},${memory}`);
+    downloadText(
+      `cluster-usage-${new Date().toISOString().slice(0, 10)}.csv`,
+      ["Time,CPU (%),Memory (%)", ...rows].join("\n"),
+      "text/csv",
+    );
   };
 
-  const metricCards = [
+  const refreshAll = () => Promise.all([usage.refresh(), podData.refresh()]);
+
+  const cards = [
+    { label: data?.source === "requests" ? "CPU reserved" : "CPU usage", value: totals?.cpu, unit: "%", icon: Cpu },
     {
-      label: "CPU Usage",
-      value: `${latestCpu}%`,
-      progress: latestCpu,
-      icon: Cpu,
-      iconClass: "text-primary",
-    },
-    {
-      label: "Memory Usage",
-      value: `${latestMemory}%`,
-      progress: latestMemory,
+      label: data?.source === "requests" ? "Memory reserved" : "Memory usage",
+      value: totals?.memory,
+      unit: "%",
       icon: MemoryStick,
-      iconClass: "text-sky-500",
     },
     {
-      label: "Network I/O",
-      value: `${latestNetwork} MB/s`,
-      progress: Math.min(100, (latestNetwork / 200) * 100),
-      icon: Network,
-      iconClass: "text-violet-500",
+      label: "Pod capacity used",
+      value: totals && (totals.maxPods > 0 ? Math.round((totals.pods / totals.maxPods) * 100) : 0),
+      unit: "%",
+      note: totals && `${totals.pods} of ${totals.maxPods} pods`,
+      icon: Boxes,
     },
     {
-      label: "Pod Health",
-      value: pods.length > 0 ? `${Math.round((runningPods / pods.length) * 100)}%` : "100%",
-      progress: pods.length > 0 ? (runningPods / pods.length) * 100 : 100,
+      label: "Healthy pods",
+      value: pods && podHealth,
+      unit: "%",
+      note: pods && `${runningPods} of ${expectedPods} running`,
       icon: Activity,
-      iconClass: "text-emerald-500",
     },
   ];
 
   return (
     <div className="flex flex-col gap-4">
-      {/* Header */}
-      <div className="from-card via-card/90 to-muted/30 flex flex-col justify-between gap-4 rounded-2xl border bg-gradient-to-r p-5 shadow-xs md:flex-row md:items-center">
-        <div className="flex items-center gap-3">
-          <div className="border-primary/20 bg-primary/10 text-primary flex size-10 items-center justify-center rounded-xl border">
-            <Activity className="size-5" />
-          </div>
-          <div>
-            <h1 className="text-xl font-bold tracking-tight">Cluster Monitoring</h1>
-            <p className="text-muted-foreground mt-0.5 text-xs">
-              {readyNodes}/{nodes.length} nodes ready • {runningPods}/{pods.length} pods running
-            </p>
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => setAutoRefresh(!autoRefresh)}>
-            {autoRefresh ? <PauseCircle className="mr-2 size-3.5" /> : <PlayCircle className="mr-2 size-3.5" />}
-            {autoRefresh ? "Streaming" : "Paused"}
-          </Button>
-          <Button variant="outline" size="sm" onClick={exportData}>
-            <Download className="mr-2 size-3.5" />
-            Export CSV
-          </Button>
-        </div>
-      </div>
+      <PageHeader
+        title="Cluster Monitoring"
+        description={
+          data
+            ? `${nodes.filter((n) => n.status !== "NotReady").length} of ${nodes.length} nodes ready. ${USAGE_SOURCES[data.source]}.`
+            : "Loading node usage..."
+        }
+      >
+        <Button variant="outline" size="sm" onClick={() => setIsLive(!isLive)} aria-pressed={!isLive}>
+          {isLive ? <PauseCircle /> : <PlayCircle />}
+          {isLive ? "Pause" : "Resume"}
+        </Button>
+        <Button variant="outline" size="sm" onClick={refreshAll} disabled={usage.refreshing}>
+          <RefreshCw className={usage.refreshing ? "animate-spin" : ""} />
+          Refresh
+        </Button>
+        <Button variant="outline" size="sm" onClick={exportData} disabled={history.length === 0}>
+          <Download />
+          Export CSV
+        </Button>
+      </PageHeader>
 
-      {/* Metric cards */}
+      <LoadError error={usage.error ?? podData.error} onRetry={refreshAll} retrying={usage.refreshing} />
+
       <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
-        {metricCards.map((card) => {
-          const Icon = card.icon;
-          return (
-            <Card key={card.label}>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-muted-foreground text-xs font-semibold tracking-wider uppercase">
-                  {card.label}
-                </CardTitle>
-                <Icon className={`size-5 ${card.iconClass}`} />
-              </CardHeader>
-              <CardContent>
-                <div className="font-mono text-2xl font-bold tracking-tight">{card.value}</div>
-                <Progress value={card.progress} className="mt-2 h-1.5" />
-              </CardContent>
-            </Card>
-          );
-        })}
+        {cards.map(({ label, value, unit, note, icon: Icon }) => (
+          <StatCard key={label} label={label} icon={Icon} value={value} unit={unit} note={note}>
+            <Meter value={value ?? 0} label={label} highlight={label !== "Healthy pods" && (value ?? 0) >= 90} />
+          </StatCard>
+        ))}
       </div>
 
-      {/* Charts */}
       <div className="grid gap-4 lg:grid-cols-2">
-        <Card>
+        <Card className="min-w-0">
           <CardHeader>
-            <CardTitle className="text-base">Resource Utilization Trend</CardTitle>
-            <CardDescription>CPU and memory over the last ~2 minutes</CardDescription>
+            <CardTitle className="text-base">Utilization Trend</CardTitle>
+            <CardDescription>Samples collected since you opened this page</CardDescription>
           </CardHeader>
           <CardContent>
-            <ChartContainer config={areaConfig} className="h-56 w-full">
-              <AreaChart data={metricsHistory} margin={{ left: 4, right: 12 }}>
-                <defs>
-                  <linearGradient id="fillCpu" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="var(--color-cpu)" stopOpacity={0.6} />
-                    <stop offset="95%" stopColor="var(--color-cpu)" stopOpacity={0.1} />
-                  </linearGradient>
-                  <linearGradient id="fillMemory" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="var(--color-memory)" stopOpacity={0.6} />
-                    <stop offset="95%" stopColor="var(--color-memory)" stopOpacity={0.1} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid vertical={false} strokeDasharray="3 3" />
-                <XAxis dataKey="time" tickLine={false} axisLine={false} tickMargin={8} minTickGap={40} />
-                <ChartTooltip cursor={false} content={<ChartTooltipContent indicator="line" />} />
-                <Area
-                  dataKey="memory"
-                  type="monotone"
-                  stroke="var(--color-memory)"
-                  strokeWidth={2}
-                  fill="url(#fillMemory)"
-                />
-                <Area dataKey="cpu" type="monotone" stroke="var(--color-cpu)" strokeWidth={2} fill="url(#fillCpu)" />
-              </AreaChart>
-            </ChartContainer>
+            <UsageChart history={history} className="h-56 w-full" />
           </CardContent>
         </Card>
 
-        <Card>
+        <Card className="min-w-0">
           <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <Server className="text-muted-foreground size-4" />
-              Pods per Node
-            </CardTitle>
-            <CardDescription>Workload distribution across the compute fleet</CardDescription>
+            <CardTitle className="text-base">Pods per Node</CardTitle>
+            <CardDescription>How workloads are spread over the nodes</CardDescription>
           </CardHeader>
           <CardContent>
-            <ChartContainer config={barConfig} className="h-56 w-full">
-              <BarChart data={podsPerNode} margin={{ left: 4, right: 12 }}>
-                <CartesianGrid vertical={false} strokeDasharray="3 3" />
-                <XAxis dataKey="name" tickLine={false} axisLine={false} tickMargin={8} />
-                <ChartTooltip cursor={false} content={<ChartTooltipContent hideLabel />} />
-                <Bar dataKey="pods" fill="var(--color-pods)" radius={6} />
+            <ChartContainer config={podsConfig} className="h-56 w-full">
+              <BarChart data={nodes} margin={{ left: -12, right: 12, top: 4 }}>
+                <CartesianGrid vertical={false} />
+                <XAxis
+                  dataKey="name"
+                  tickLine={false}
+                  axisLine={false}
+                  tickMargin={8}
+                  tickFormatter={(name: string) => (name.length > 14 ? `…${name.slice(-13)}` : name)}
+                />
+                <YAxis allowDecimals={false} tickLine={false} axisLine={false} width={44} />
+                <ChartTooltip cursor={false} content={<ChartTooltipContent />} />
+                <Bar dataKey="pods" fill="var(--color-pods)" radius={[4, 4, 0, 0]} maxBarSize={48} />
               </BarChart>
             </ChartContainer>
           </CardContent>
         </Card>
       </div>
 
-      {/* Node status table */}
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Node Health</CardTitle>
-          <CardDescription>Live node conditions and capacity</CardDescription>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <Server className="text-muted-foreground size-4" />
+            Node Health
+          </CardTitle>
+          <CardDescription>Conditions and usage of every node</CardDescription>
         </CardHeader>
         <CardContent className="px-0">
           <Table className="**:data-[slot=table-cell]:px-4 **:data-[slot=table-head]:px-4">
@@ -272,39 +157,53 @@ export function MonitoringView() {
               <TableRow>
                 <TableHead className="py-3 font-normal">Node</TableHead>
                 <TableHead className="py-3 font-normal">Status</TableHead>
-                <TableHead className="hidden py-3 font-normal md:table-cell">Version</TableHead>
-                <TableHead className="hidden py-3 font-normal md:table-cell">Runtime</TableHead>
-                <TableHead className="py-3 font-normal">CPU / Memory Capacity</TableHead>
-                <TableHead className="hidden py-3 font-normal lg:table-cell">Pods Scheduled</TableHead>
+                <TableHead className="py-3 font-normal">Pressure</TableHead>
+                <TableHead className="min-w-44 py-3 font-normal">CPU</TableHead>
+                <TableHead className="min-w-44 py-3 font-normal">Memory</TableHead>
+                <TableHead className="hidden py-3 font-normal lg:table-cell">Disk capacity</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {loading ? (
-                <TableRow>
-                  <TableCell colSpan={6} className="text-muted-foreground h-12 text-xs">
-                    Loading node health...
-                  </TableCell>
-                </TableRow>
+              {usage.loading ? (
+                <TableLoading columns={6} rows={3} />
+              ) : nodes.length === 0 ? (
+                <TableEmpty failed={usage.error !== null} columns={6} icon={Server} message="No nodes reported" />
               ) : (
                 nodes.map((node) => (
-                  <TableRow key={node.name} className="hover:bg-muted/40">
-                    <TableCell className="font-mono text-xs font-semibold">{node.name}</TableCell>
+                  <TableRow key={node.name}>
+                    <TableCell className="text-xs font-semibold">{node.name}</TableCell>
                     <TableCell>
                       <ResourceStatusBadge status={node.status} />
                     </TableCell>
-                    <TableCell className="text-muted-foreground hidden font-mono text-xs md:table-cell">
-                      {node.version}
+                    <TableCell>
+                      {node.pressure.length > 0 ? (
+                        <div className="flex flex-wrap gap-1">
+                          {node.pressure.map((condition) => (
+                            <Badge key={condition} variant="destructive" className="text-[10px]">
+                              {condition}
+                            </Badge>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-muted-foreground text-xs">None</span>
+                      )}
                     </TableCell>
-                    <TableCell className="text-muted-foreground hidden font-mono text-xs md:table-cell">
-                      {node.containerRuntime}
+                    <TableCell>
+                      <UsageMeter
+                        label={`${node.cpu.percentage}%`}
+                        value={node.cpu.percentage}
+                        detail={`${formatCores(node.cpu.current)} / ${formatCores(node.cpu.total)}`}
+                      />
                     </TableCell>
-                    <TableCell className="font-mono text-xs tabular-nums">
-                      {node.cpuCapacity}c / {node.memoryCapacity}
+                    <TableCell>
+                      <UsageMeter
+                        label={`${node.memory.percentage}%`}
+                        value={node.memory.percentage}
+                        detail={`${formatBytes(node.memory.current)} / ${formatBytes(node.memory.total)}`}
+                      />
                     </TableCell>
-                    <TableCell className="hidden lg:table-cell">
-                      <Badge variant="outline" className="font-mono text-[10px]">
-                        {pods.filter((p) => p.node === node.name).length} pods
-                      </Badge>
+                    <TableCell className="text-muted-foreground hidden text-xs lg:table-cell">
+                      {node.storageCapacity > 0 ? formatBytes(node.storageCapacity) : "-"}
                     </TableCell>
                   </TableRow>
                 ))

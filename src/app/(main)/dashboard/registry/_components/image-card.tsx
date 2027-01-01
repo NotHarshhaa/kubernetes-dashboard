@@ -2,11 +2,11 @@
 
 import { Check, Copy, Download, HardDrive, Rocket, Shield, Star } from "lucide-react";
 import { useState } from "react";
-import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardFooter, CardHeader } from "@/components/ui/card";
+import { copyText } from "@/lib/browser";
 import { type DockerHubRepository, formatPullCount } from "@/lib/docker-registry";
 
 interface ImageCardProps {
@@ -17,31 +17,30 @@ interface ImageCardProps {
 export function ImageCard({ image, onDeploy }: ImageCardProps) {
   const [copied, setCopied] = useState(false);
 
-  const handleCopy = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    navigator.clipboard.writeText(`docker pull ${image.repoName}:latest`);
+  const handleCopy = async () => {
+    const command = `docker pull ${image.repoName}`;
+    if (!(await copyText(command, `Copied "${command}"`))) return;
     setCopied(true);
-    toast.success(`Copied "docker pull ${image.repoName}"`);
     setTimeout(() => setCopied(false), 2000);
   };
 
   return (
-    <Card className="flex flex-col justify-between hover:border-primary/50 transition-all shadow-xs group">
+    <Card className="flex flex-col justify-between hover:border-primary/50 transition-all group">
       <CardHeader className="p-4 pb-2">
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-blue-500/10 text-blue-600 group-hover:bg-primary/10 group-hover:text-primary transition-colors">
+            <div className="rounded-full flex h-10 w-10 shrink-0 items-center justify-center group-hover:bg-primary/10 group-hover:text-primary transition-colors border-transparent bg-foreground/8 text-foreground">
               <HardDrive className="h-5 w-5" />
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="font-semibold text-sm truncate font-mono text-foreground" title={image.repoName}>
+                <span className="font-semibold text-sm truncate text-foreground" title={image.repoName}>
                   {image.repoName}
                 </span>
                 {image.isOfficial && (
                   <Badge
                     variant="outline"
-                    className="text-[10px] bg-blue-500/10 text-blue-600 border-blue-500/20 py-0 h-4"
+                    className="text-[10px] py-0 h-4 border-transparent bg-foreground/8 text-foreground"
                   >
                     <Shield className="h-2.5 w-2.5 mr-0.5 inline" /> Official
                   </Badge>
@@ -56,9 +55,9 @@ export function ImageCard({ image, onDeploy }: ImageCardProps) {
             size="icon"
             onClick={handleCopy}
             className="h-8 w-8 shrink-0 text-muted-foreground hover:text-foreground"
-            title="Copy docker pull command"
+            aria-label={`Copy the docker pull command of ${image.repoName}`}
           >
-            {copied ? <Check className="h-3.5 w-3.5 text-green-500" /> : <Copy className="h-3.5 w-3.5" />}
+            {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
           </Button>
         </div>
       </CardHeader>
@@ -71,11 +70,11 @@ export function ImageCard({ image, onDeploy }: ImageCardProps) {
         {/* Stats Row */}
         <div className="flex items-center gap-4 mt-3 pt-2 border-t text-[11px] text-muted-foreground">
           <div className="flex items-center gap-1">
-            <Download className="h-3.5 w-3.5 text-sky-500" />
+            <Download aria-label="Pulls" className="h-3.5 w-3.5" />
             <span>{formatPullCount(image.pullCount)}</span>
           </div>
           <div className="flex items-center gap-1">
-            <Star className="h-3.5 w-3.5 text-amber-500 fill-amber-500/20" />
+            <Star aria-label="Stars" className="h-3.5 w-3.5" />
             <span>{image.starCount.toLocaleString()}</span>
           </div>
           {image.categories && image.categories.length > 0 && (
