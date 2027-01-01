@@ -4,7 +4,7 @@ const currentYear = new Date().getFullYear();
 
 export const APP_CONFIG = {
   name: "Kubernetes Dashboard",
-  url: "https://github.com/NotHarshhaa/kubernetes-dashboard",
+  url: "https://kubernetes-dashboard.vercel.app",
   repository: "https://github.com/NotHarshhaa/kubernetes-dashboard",
   version: packageJson.version,
   copyright: `© ${currentYear}, Kubernetes Dashboard.`,

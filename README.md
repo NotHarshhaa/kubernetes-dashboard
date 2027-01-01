@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/banner.png" alt="Kubernetes Dashboard: your clusters, one command center" width="100%">
+  <img src="public/logo.svg" alt="Kubernetes Dashboard logo" width="96" height="96">
 </p>
 
 <h1 align="center">Kubernetes Dashboard</h1>
@@ -17,6 +17,11 @@
 </p>
 
 <p align="center">
+  <img src="docs/images/banner.png" alt="Kubernetes Dashboard: your clusters, one command center" width="100%">
+</p>
+
+<p align="center">
+  <a href="https://kubernetes-dashboard.vercel.app"><strong>Live demo</strong></a> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="#features">Features</a> ·
   <a href="#quick-start">Quick start</a> ·
@@ -33,7 +38,7 @@
 
 ## Screenshots
 
-All screenshots show the built-in demo data.
+All screenshots show the built-in demo data. You can try it yourself in the [live demo](https://kubernetes-dashboard.vercel.app).
 
 <table>
   <tr>
